@@ -1,0 +1,34 @@
+:root {
+  --font-ui: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-code: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --paper: #fff;
+  --paper-2: #f5f7fc;
+  --paper-3: #eaf0f8;
+  --edge: #dce3ef;
+  --ink: #16223a;
+  --ink-2: #31415e;
+  --muted: #536582;
+  --accent: #2754d2;
+  --accent-deep: #1d3d99;
+  --accent-edge: #d1ddfc;
+  --accent-soft: #e9efff;
+  --on-accent: #fff;
+  --focus: #2754d2;
+  --good: #176549;
+  --good-soft: #e3f4ec;
+  --warn: #754906;
+  --warn-soft: #fff0d4;
+  --danger: #93283a;
+  --danger-edge: #f1c5cd;
+  --danger-soft: #fff0f3;
+  --code-ink: #f2f5fb;
+  --code-paper: #1b263c;
+  --code-good: #9ce9bd;
+  --code-bad: #ffb2be;
+  --veil: #18243e66;
+  --radius: 6px;
+  --panel-radius: 9px;
+  --pill: 999px;
+  --small-shadow: 0 1px 2px #17264520;
+  --dialog-shadow: 0 14px 44px #17264535;
+}

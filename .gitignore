@@ -1,0 +1,6 @@
+.DS_Store
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+apps/desktop/src-tauri/gen/schemas/

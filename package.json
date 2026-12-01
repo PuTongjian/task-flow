@@ -1,0 +1,13 @@
+{
+  "name": "task-flow-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "dev": "pnpm --filter @task-flow/desktop desktop dev",
+    "build": "pnpm --filter @task-flow/desktop build",
+    "bundle": "pnpm --filter @task-flow/desktop desktop build",
+    "check": "pnpm --filter @task-flow/desktop check && cargo check --workspace --locked",
+    "test": "cargo test --workspace --locked",
+    "verify": "pnpm --filter @task-flow/scripts verify"
+  }
+}

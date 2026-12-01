@@ -1,0 +1,12 @@
+{
+  "name": "task-flow-local",
+  "plugins": [
+    {
+      "name": "task-flow",
+      "source": {"source": "local", "path": "./plugins/task-flow-codex"},
+      "interface": {"displayName": "Task Flow"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Productivity"
+    }
+  ]
+}

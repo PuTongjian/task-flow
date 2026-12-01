@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "c3caa4c5-8d23-4903-8621-9364f348ab89",
+  "status": "current",
+  "command": "deliver",
+  "type": "explainer",
+  "input": "/Users/malphite/Desktop/project/todo/.archify/explainer-agent-todo-20261130-104500/candidate.archify.md",
+  "output": "/Users/malphite/Desktop/project/todo/.archify/explainer-agent-todo-20261130-104500/agent-todo.html",
+  "specification": {
+    "sha256": "33f43ed30ea9b4c060d6a894165e0c1ebb9fe8d677e0f543de2d573f2f744fd9",
+    "bytes": 4781
+  },
+  "artifact": {
+    "sha256": "98d233667bacb6f8992cdbbb21d04cea429b60dae2fe9e497a6438fc783b8fcc",
+    "bytes": 607885
+  },
+  "explainer": {
+    "preparedSha256": "4401f9563ed03fc769a1d86742070a3123453a210a223e2c160e38284bd0e580",
+    "dependencies": [
+      {
+        "kind": "diagram-spec",
+        "id": "task-flow",
+        "inline": true,
+        "sha256": "cf484928a5c5e420a370321bd973cb045dc7071c91ddd2ea1582b8d67d787cd0",
+        "bytes": 1511
+      }
+    ]
+  }
+}

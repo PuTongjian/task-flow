@@ -1,0 +1,336 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "explainer",
+  "quality": "showcase",
+  "startedAt": "2026-12-01T07:14:57.543Z",
+  "specification": {
+    "path": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/candidate.archify.md",
+    "sha256": "a7e357b7b1a13871d712124b0ff2aeaa55325767baa23ac914408a3e4243ea78",
+    "bytes": 2773
+  },
+  "artifact": {
+    "path": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+    "sha256": "0d418d5fc64147b29de55af303decfe4217faed6cbbcc4682f8d3864d01ec722",
+    "bytes": 589992
+  },
+  "stages": {
+    "browser-check": {
+      "status": "not-run",
+      "execution": "not-requested"
+    },
+    "validate": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": null,
+      "execution": "embedded-in-deliver",
+      "command": [
+        "/Users/malphite/.local/share/fnm/node-versions/v24.14.0/installation/bin/node",
+        "/Users/malphite/.skillshub/archify/bin/archify.mjs",
+        "deliver",
+        "explainer",
+        "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/candidate.archify.md",
+        "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": true,
+        "command": "validate",
+        "specification": {
+          "sha256": "a7e357b7b1a13871d712124b0ff2aeaa55325767baa23ac914408a3e4243ea78",
+          "bytes": 2773
+        },
+        "validation": {
+          "checksPassed": 4,
+          "checkCount": 4,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        }
+      }
+    },
+    "deliver": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 288,
+      "command": [
+        "/Users/malphite/.local/share/fnm/node-versions/v24.14.0/installation/bin/node",
+        "/Users/malphite/.skillshub/archify/bin/archify.mjs",
+        "deliver",
+        "explainer",
+        "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/candidate.archify.md",
+        "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "receiptId": "684c21b8-4423-4e1c-95eb-d6cfd7d5c993",
+        "ok": true,
+        "command": "deliver",
+        "type": "explainer",
+        "input": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/candidate.archify.md",
+        "output": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+        "explainer": {
+          "preparedSha256": "122d4f0c3d60cd7a5cc2dbf5cd368e2c7370c2ed10d477c4214dd7b8c099cffc",
+          "dependencies": [
+            {
+              "kind": "diagram-spec",
+              "id": "delivery-flow",
+              "inline": true,
+              "sha256": "a7e15345e2f77a94cb26f33d59ca4dd3c6f64bc024ebbf1003c2c9b338100837",
+              "bytes": 1274
+            }
+          ]
+        },
+        "specification": {
+          "sha256": "a7e357b7b1a13871d712124b0ff2aeaa55325767baa23ac914408a3e4243ea78",
+          "bytes": 2773
+        },
+        "artifact": {
+          "sha256": "0d418d5fc64147b29de55af303decfe4217faed6cbbcc4682f8d3864d01ec722",
+          "bytes": 589992
+        },
+        "validation": {
+          "checksPassed": 4,
+          "checkCount": 4,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      }
+    },
+    "check": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 240,
+      "command": [
+        "/Users/malphite/.local/share/fnm/node-versions/v24.14.0/installation/bin/node",
+        "/Users/malphite/.skillshub/archify/bin/archify.mjs",
+        "check",
+        "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+        "--require-provenance"
+      ],
+      "receipt": {
+        "ok": true,
+        "file": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+        "family": "explainer",
+        "artifact": {
+          "sha256": "0d418d5fc64147b29de55af303decfe4217faed6cbbcc4682f8d3864d01ec722",
+          "bytes": 589992
+        },
+        "checks": [
+          {
+            "name": "explainer_structure",
+            "ok": true,
+            "details": [
+              "44 unique DOM IDs"
+            ]
+          },
+          {
+            "name": "explainer_payload_identity",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "explainer_dependencies",
+            "ok": true,
+            "details": [
+              "1 frozen dependencies"
+            ]
+          },
+          {
+            "name": "explainer_native_diagrams",
+            "ok": true,
+            "details": [
+              "delivery-flow: pass"
+            ]
+          }
+        ],
+        "composition": {
+          "schemaVersion": 1,
+          "profile": "showcase",
+          "status": "pass",
+          "summary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "issues": [],
+          "nativeDiagrams": [
+            {
+              "id": "delivery-flow",
+              "receipt": {
+                "ok": true,
+                "file": "/var/folders/tl/bzzzp7nd09g0dh_xn1zg81dr0000gn/T/archify-explainer-check-rCURvU/child.html",
+                "artifact": {
+                  "sha256": "55829ebd46b8fdb9d74ab6a55bbd34b5d56c17746e6f3678a67ca42e430556da",
+                  "bytes": 927080
+                },
+                "checks": [
+                  {
+                    "name": "single_svg",
+                    "ok": true,
+                    "details": [
+                      "found 1 <svg> block(s)"
+                    ]
+                  },
+                  {
+                    "name": "finite_svg",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "orthogonal_arrows",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "label_route_clearance",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_crossings",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "relationship_corridors",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "container_border_runs",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "route_rhythm",
+                    "ok": true,
+                    "details": []
+                  },
+                  {
+                    "name": "legend_clearance",
+                    "ok": true,
+                    "details": []
+                  }
+                ],
+                "composition": {
+                  "schemaVersion": 1,
+                  "profile": "showcase",
+                  "status": "pass",
+                  "summary": {
+                    "errors": 0,
+                    "warnings": 0
+                  },
+                  "metrics": {
+                    "properCrossings": 0,
+                    "resolvedCrossovers": 0,
+                    "ambiguousCorridors": 0,
+                    "arrowheadCollisions": 0,
+                    "containerBorderRuns": 0,
+                    "labelRouteClearanceIssues": 0,
+                    "labelCanvasOverflowIssues": 0,
+                    "minLabelRouteClearance": 108.2,
+                    "desktopReadabilityIssues": 0,
+                    "viewportHeightIssues": 0,
+                    "minProjectedNodeTextPx": 7.965738758029978,
+                    "maxBends": 0,
+                    "routesOverSuggestedBends": 0,
+                    "maxStretch": 1,
+                    "routesOverSuggestedStretch": 0,
+                    "minSegmentPx": 32,
+                    "minInteriorSegmentPx": null,
+                    "shortSegmentCount": 0,
+                    "shortEndpointSegmentCount": 0,
+                    "shortInteriorSegmentCount": 0,
+                    "microSegmentCount": 0
+                  },
+                  "suggestedLimits": {
+                    "bendsPerRelationship": 2,
+                    "stretch": 1.35,
+                    "segmentPx": 16,
+                    "microSegmentPx": 8
+                  },
+                  "routeReview": {
+                    "crossings": [],
+                    "detours": []
+                  },
+                  "leadingSpace": {
+                    "measured": false,
+                    "reviewSuggested": false
+                  },
+                  "desktopReadability": {
+                    "budgetBasis": "legacy-930",
+                    "readerContract": "declared-wide-v1",
+                    "availableDiagramWidth": 930,
+                    "actualBudgetPx": 930,
+                    "limit": "legacy",
+                    "requestedTargetPx": null,
+                    "requestedTargetMet": null,
+                    "hardFloorPx": 6,
+                    "hardFloorMet": true,
+                    "minimumOwner": {
+                      "kind": "edge",
+                      "id": "verify-to-review-1",
+                      "from": "verify",
+                      "to": "review"
+                    },
+                    "minimumSourceTextPx": 8,
+                    "minimumProjectedTextPx": 7.965738758029978,
+                    "semanticTextCount": 6
+                  },
+                  "issues": []
+                }
+              }
+            }
+          ]
+        },
+        "diagnostics": [],
+        "provenance": "current",
+        "deliveryReceiptId": "684c21b8-4423-4e1c-95eb-d6cfd7d5c993"
+      }
+    }
+  },
+  "browserCheck": {
+    "requested": false,
+    "ran": false
+  },
+  "diagnostics": [],
+  "evidence": {
+    "receipt": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.finalize.json",
+    "summaryReceipt": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "finishedAt": "2026-12-01T07:14:58.161Z",
+  "durationMs": 618,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.2",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-30T09:32:07.020Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

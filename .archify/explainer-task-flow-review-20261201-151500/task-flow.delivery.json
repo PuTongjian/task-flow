@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "684c21b8-4423-4e1c-95eb-d6cfd7d5c993",
+  "status": "current",
+  "command": "deliver",
+  "type": "explainer",
+  "input": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/candidate.archify.md",
+  "output": "/Users/malphite/Desktop/project/task-flow/.archify/explainer-task-flow-review-20261201-151500/task-flow.html",
+  "specification": {
+    "sha256": "a7e357b7b1a13871d712124b0ff2aeaa55325767baa23ac914408a3e4243ea78",
+    "bytes": 2773
+  },
+  "artifact": {
+    "sha256": "0d418d5fc64147b29de55af303decfe4217faed6cbbcc4682f8d3864d01ec722",
+    "bytes": 589992
+  },
+  "explainer": {
+    "preparedSha256": "122d4f0c3d60cd7a5cc2dbf5cd368e2c7370c2ed10d477c4214dd7b8c099cffc",
+    "dependencies": [
+      {
+        "kind": "diagram-spec",
+        "id": "delivery-flow",
+        "inline": true,
+        "sha256": "a7e15345e2f77a94cb26f33d59ca4dd3c6f64bc024ebbf1003c2c9b338100837",
+        "bytes": 1274
+      }
+    ]
+  }
+}

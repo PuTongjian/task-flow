@@ -1,0 +1,386 @@
+use super::*;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+impl Core {
+    pub async fn enqueue(&self, input: RunInput) -> Result<Run> {
+        let mut tx = self.write().await?;
+        if let Some(key) = &input.request_id {
+            nonempty(key, "请求 ID")?;
+            if let Some(data) = sqlx::query_scalar("SELECT data FROM runs WHERE project_id=? AND request_id=?")
+                .bind(&input.project_id).bind(key).fetch_optional(&mut *tx).await? {
+                let previous: Run = decode(data)?;
+                ensure!(previous.input.task_id == input.task_id && previous.input.skill_path == input.skill_path && previous.input.fixture == input.fixture,
+                    "请求 ID 已用于另一次执行");
+                return Ok(previous);
+            }
+        }
+        let project = Self::project_in(&mut tx, &input.project_id).await?;
+        let mut task = Self::record_in(&mut tx, "task", &input.project_id, &input.task_id, None).await?;
+        let records = Self::records_in(&mut tx, &input.project_id).await?;
+        ensure!(!records.iter().any(|item| matches!(&item.details, Details::Task { parent_id: Some(parent), .. } if parent == &task.id)), "只有叶子任务可以执行");
+        if let Details::Task { sources, acceptance, .. } = &mut task.details {
+            ensure!(!acceptance.is_empty(), "任务至少需要一条验收项");
+            for source in sources { *source = Self::read_source(&project, source)?.0; }
+            for item in acceptance {
+                if item.command.is_empty() && let Some(feature_id) = &item.feature_id
+                    && let Some(Record { details: Details::Feature { check, .. }, .. }) = records.iter().find(|record| record.id == *feature_id) {
+                    item.command.clone_from(check);
+                }
+            }
+        }
+        let root = Self::repo_path(&project)?;
+        let repo = git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        let baseline = git(&root, &["rev-parse", "--verify", "HEAD"]).await?;
+        let run_id = id("RUN");
+        let skill = if let Some(path) = &input.skill_path {
+            Some(codex::snapshot_skill(Path::new(path), &self.home.join("artifacts").join(&run_id).join("skill"))?)
+        } else { None };
+        let run = Run { id: run_id, project_id: input.project_id.clone(), revision: 1, task, baseline, candidate: None,
+            skill, session: None, phase: Phase::Queued, created_at: now(), summary: String::new(), checks: vec![], input };
+        sqlx::query("INSERT INTO runs (id,project_id,repo,task_id,request_id,phase,created_at,data) VALUES (?,?,?,?,?,'queued',?,?)")
+            .bind(&run.id).bind(&run.project_id).bind(repo).bind(&run.task.id).bind(&run.input.request_id)
+            .bind(&run.created_at).bind(encode(&run)?).execute(&mut *tx).await?;
+        Self::save_run(&mut tx, &run).await?;
+        Self::event_in(&mut tx, &run.id, "queued", "已排队，输入与 Git 基线已固定").await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    pub(crate) fn repo_path(project: &Project) -> Result<PathBuf> {
+        let Details::Project { repo_path, .. } = &project.record.details else { unreachable!() };
+        path_under(Path::new(&project.root), repo_path)
+    }
+
+    pub(crate) async fn run_in(conn: &mut SqliteConnection, run: &str) -> Result<Run> {
+        decode(sqlx::query_scalar("SELECT data FROM runs WHERE id=?").bind(run)
+            .fetch_optional(conn).await?.context("Run 不存在")?)
+    }
+
+    pub(crate) async fn review_in(conn: &mut SqliteConnection, run: &str) -> Result<Option<Review>> {
+        sqlx::query_scalar("SELECT data FROM reviews WHERE run_id=?").bind(run).fetch_optional(conn).await?.map(decode).transpose()
+    }
+
+    pub async fn run_detail(&self, id: &str) -> Result<RunDetail> {
+        let (run, review, events) = {
+            let mut tx = self.db.begin().await?;
+            let run = Self::run_in(&mut tx, id).await?;
+            let review = Self::review_in(&mut tx, id).await?;
+            let events = sqlx::query_as("SELECT seq,at,kind,message FROM run_events WHERE run_id=? ORDER BY seq")
+                .bind(id).fetch_all(&mut *tx).await?;
+            tx.commit().await?;
+            (run, review, events)
+        };
+        let diff = if let Some(candidate) = &run.candidate {
+            let path = Self::repo_path(&self.project(&run.project_id).await?)?;
+            git(&path, &["diff", "--no-ext-diff", "--no-textconv", &run.baseline, candidate, "--"]).await
+                .unwrap_or_else(|error| format!("无法读取候选差异：{error}"))
+        } else { String::new() };
+        let evidence_errors = self.evidence_errors(&run, true);
+        Ok(RunDetail { run, review, events, diff, evidence_errors })
+    }
+
+    pub async fn evidence(&self, run: &str, evidence: &str) -> Result<(String, Vec<u8>)> {
+        let mut conn = self.db.acquire().await?;
+        let run = Self::run_in(&mut conn, run).await?;
+        let item = run.checks.iter().flat_map(|check| &check.evidence).find(|item| item.id == evidence).context("证据不存在")?;
+        Ok((item.kind.clone(), self.read_evidence(item)?))
+    }
+
+    pub(crate) fn read_evidence(&self, item: &Evidence) -> Result<Vec<u8>> {
+        let bytes = fs::read(path_under(&self.home, &item.path)?).with_context(|| format!("证据 {} 缺失", item.id))?;
+        ensure!(hash(&bytes) == item.sha256, "证据 {} 的摘要不匹配", item.id);
+        Ok(bytes)
+    }
+
+    pub(crate) fn evidence_errors(&self, run: &Run, check_files: bool) -> Vec<String> {
+        let Details::Task { acceptance, .. } = &run.task.details else { return vec!["Run 缺少任务快照".into()] };
+        let mut errors = Vec::new();
+        let Some(candidate) = &run.candidate else {
+            if run.phase == Phase::AwaitingReview { errors.push("缺少候选提交".into()); }
+            return errors;
+        };
+        for item in acceptance.iter().filter(|item| item.method == Method::Automated) {
+            let Some(check) = run.checks.iter().find(|check| check.acceptance_id == item.id && &check.candidate == candidate) else {
+                errors.push(format!("{} 缺少当前候选的检查结果", item.id)); continue;
+            };
+            if !check.passed { errors.push(format!("{} 检查未通过", item.id)); }
+            if check.evidence.is_empty() { errors.push(format!("{} 缺少检查证据", item.id)); }
+            for required in &item.required_evidence {
+                if !check.evidence.iter().any(|evidence| &evidence.kind == required) {
+                    errors.push(format!("{} 缺少 {required} 证据", item.id));
+                }
+            }
+            if check_files {
+                errors.extend(check.evidence.iter().filter_map(|evidence| self.read_evidence(evidence).err().map(|e| e.to_string())));
+            }
+        }
+        errors
+    }
+
+    pub async fn review(&self, input: ReviewInput) -> Result<Review> {
+        nonempty(&input.reviewer, "审核者")?;
+        let mut tx = self.write().await?;
+        let run = Self::run_in(&mut tx, &input.run_id).await?;
+        ensure!(Self::review_in(&mut tx, &run.id).await?.is_none(), "该 Run 已有审核结论");
+        ensure!(run.revision == input.run_revision && run.candidate == input.candidate, "Run 或候选版本已变化，请刷新后审核");
+        ensure!(matches!(run.phase, Phase::AwaitingReview | Phase::Blocked | Phase::Failed | Phase::Interrupted), "Run 尚未结束");
+        let Details::Task { acceptance, .. } = &run.task.details else { bail!("Run 缺少任务快照") };
+        let manual: HashSet<_> = acceptance.iter().filter(|item| item.method == Method::Manual).map(|item| &item.id).collect();
+        let confirmed: HashSet<_> = input.manual.iter().collect();
+        ensure!(confirmed.len() == input.manual.len() && confirmed.is_subset(&manual), "人工确认项无效");
+        match input.decision {
+            Decision::Approved => {
+                ensure!(run.phase == Phase::AwaitingReview, "只有待审核 Run 可以通过");
+                let task = Self::record_in(&mut tx, "task", &run.project_id, &run.task.id, None).await?;
+                ensure!(task.revision == run.task.revision, "任务版本已变化，请重新运行");
+                ensure!(manual == confirmed, "请逐项确认人工验收条件");
+                let errors = self.evidence_errors(&run, true);
+                ensure!(errors.is_empty(), "{}", errors.join("；"));
+                let project = Self::project_in(&mut tx, &run.project_id).await?;
+                let root = Self::repo_path(&project)?;
+                let candidate = run.candidate.as_deref().context("缺少候选提交")?;
+                ensure!(git(&root, &["rev-parse", &format!("refs/task-flow/runs/{}", run.id)]).await? == candidate, "候选引用已变化");
+                git(&root, &["merge-base", "--is-ancestor", &run.baseline, candidate]).await?;
+            }
+            Decision::ChangesRequested => nonempty(&input.note, "退回原因")?,
+        }
+        let review = Review { id: id("REV"), project_id: run.project_id.clone(), revision: 1, task_revision: run.task.revision, reviewed_at: now(), input };
+        sqlx::query("INSERT INTO reviews VALUES (?,?)").bind(&run.id).bind(encode(&review)?).execute(&mut *tx).await?;
+        let (path, content) = documents::format_review(&run, &review)?;
+        Self::queue_export(&mut tx, &run.project_id, &path, &content).await?;
+        Self::event_in(&mut tx, &run.id, "review", match review.input.decision { Decision::Approved => "人工审核通过", Decision::ChangesRequested => "人工审核退回" }).await?;
+        tx.commit().await?;
+        Ok(review)
+    }
+
+    pub async fn cancel(&self, id: &str) -> Result<Run> {
+        let mut tx = self.write().await?;
+        let mut run = Self::run_in(&mut tx, id).await?;
+        ensure!(matches!(run.phase, Phase::Queued | Phase::Executing | Phase::Verifying), "此阶段不能取消");
+        run.phase = Phase::Cancelled;
+        run.revision += 1;
+        run.summary = "用户取消运行".into();
+        Self::save_run(&mut tx, &run).await?;
+        Self::event_in(&mut tx, id, "cancelled", &run.summary).await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    async fn save_run(conn: &mut SqliteConnection, run: &Run) -> Result<()> {
+        sqlx::query("UPDATE runs SET phase=?,data=? WHERE id=?")
+            .bind(run.phase.as_str()).bind(encode(run)?).bind(&run.id).execute(&mut *conn).await?;
+        let (path, content) = documents::format_run(run)?;
+        Self::queue_export(conn, &run.project_id, &path, &content).await
+    }
+
+    async fn event_in(conn: &mut SqliteConnection, run: &str, kind: &str, message: &str) -> Result<()> {
+        sqlx::query("INSERT INTO run_events (run_id,at,kind,message) VALUES (?,?,?,?)")
+            .bind(run).bind(now()).bind(kind).bind(message).execute(conn).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn event(&self, run: &str, kind: &str, message: &str) -> Result<()> {
+        let mut conn = self.db.acquire().await?;
+        Self::event_in(&mut conn, run, kind, message).await
+    }
+
+    async fn update_run(&self, run: &mut Run, phase: Phase, message: &str) -> Result<()> {
+        let mut tx = self.write().await?;
+        let stored = Self::run_in(&mut tx, &run.id).await?;
+        ensure!(stored.phase != Phase::Cancelled, "Run 已取消");
+        run.revision = stored.revision + 1;
+        run.phase = phase;
+        Self::save_run(&mut tx, run).await?;
+        if !message.is_empty() { Self::event_in(&mut tx, &run.id, phase.as_str(), message).await?; }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn recover_runs(&self) -> Result<()> {
+        let stranded = sqlx::query_scalar("SELECT data FROM runs WHERE phase IN ('executing','verifying')")
+            .fetch_all(&self.db).await?;
+        for data in stranded {
+            let mut run: Run = decode(data)?;
+            run.summary = "桌面进程中断，运行时的工作目录已保留。".into();
+            if let Err(error) = self.update_run(&mut run, Phase::Interrupted, "恢复了上次中断的运行").await {
+                let mut conn = self.db.acquire().await?;
+                if Self::run_in(&mut conn, &run.id).await?.phase != Phase::Cancelled { return Err(error); }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn serve_worker(&self, stop: CancellationToken) -> Result<()> {
+        let _guard = lock(&self.home, "worker.lock")?.context("此数据目录已有桌面 Worker")?;
+        self.recover_runs().await?;
+        loop {
+            if stop.is_cancelled() { break; }
+            match self.process_one(&stop).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_millis(400)) => {} }
+                }
+                Err(error) => {
+                    eprintln!("Task Flow Worker: {error:#}");
+                    tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
+                }
+            }
+            if let Err(error) = self.flush_exports().await { eprintln!("Task Flow export: {error:#}"); }
+        }
+        self.flush_exports().await?;
+        Ok(())
+    }
+
+    pub async fn work_once(&self, stop: &CancellationToken) -> Result<bool> {
+        let _guard = lock(&self.home, "worker.lock")?.context("此数据目录已有桌面 Worker")?;
+        self.recover_runs().await?;
+        self.process_one(stop).await
+    }
+
+    async fn process_one(&self, stop: &CancellationToken) -> Result<bool> {
+        let mut tx = self.write().await?;
+        if stop.is_cancelled() { return Ok(false); }
+        let next: Option<String> = sqlx::query_scalar("SELECT data FROM runs q WHERE q.phase='queued' AND NOT EXISTS (SELECT 1 FROM runs a WHERE a.repo=q.repo AND a.phase IN ('executing','verifying')) ORDER BY q.created_at,q.id LIMIT 1")
+            .fetch_optional(&mut *tx).await?;
+        let Some(data) = next else { return Ok(false) };
+        let mut run: Run = decode(data)?;
+        run.phase = Phase::Executing;
+        run.revision += 1;
+        Self::save_run(&mut tx, &run).await?;
+        Self::event_in(&mut tx, &run.id, "executing", "正在创建独立 Git worktree").await?;
+        tx.commit().await?;
+
+        let token = stop.child_token();
+        let monitor = tokio::spawn({
+            let core = self.clone();
+            let token = token.clone();
+            let id = run.id.clone();
+            async move {
+                loop {
+                    tokio::select! { _ = token.cancelled() => break, _ = tokio::time::sleep(Duration::from_millis(250)) => {} }
+                    let state = sqlx::query_scalar::<_, String>("SELECT phase FROM runs WHERE id=?").bind(&id).fetch_one(&core.db).await;
+                    if state.is_ok_and(|state| state == "cancelled") { token.cancel(); break; }
+                }
+            }
+        });
+        let result = self.execute(&mut run, &token).await;
+        monitor.abort();
+        let mut conn = self.db.acquire().await?;
+        if Self::run_in(&mut conn, &run.id).await?.phase == Phase::Cancelled { return Ok(true); }
+        drop(conn);
+        let phase = if stop.is_cancelled() {
+            run.summary = "应用退出，运行已停止。".into();
+            Phase::Interrupted
+        } else if let Err(error) = result {
+            run.summary = format!("{error:#}");
+            Phase::Failed
+        } else {
+            let errors = self.evidence_errors(&run, true);
+            if errors.is_empty() { Phase::AwaitingReview } else {
+                run.summary = format!("{}\n{}", run.summary, errors.join("\n"));
+                Phase::Blocked
+            }
+        };
+        let message = match phase {
+            Phase::AwaitingReview => "候选与检查证据已提交人工审核".into(),
+            _ => run.summary.clone(),
+        };
+        self.update_run(&mut run, phase, &message).await?;
+        Ok(true)
+    }
+
+    async fn execute(&self, run: &mut Run, stop: &CancellationToken) -> Result<()> {
+        let project = self.project(&run.project_id).await?;
+        let root = Self::repo_path(&project)?;
+        let worktree = self.home.join("worktrees").join(&run.id);
+        fs::create_dir_all(worktree.parent().context("工作目录无效")?)?;
+        let path = worktree.to_str().context("无效工作目录")?;
+        git(&root, &["worktree", "add", "--detach", path, &run.baseline]).await?;
+        let details = run.task.clone();
+        let Details::Task { acceptance, sources, .. } = &details.details else { bail!("运行缺少任务定义") };
+        let execution = async {
+            if run.input.fixture {
+                fs::write(worktree.join("task-flow-delivery.txt"), format!("{}\n{}\n", run.task.title, run.id))?;
+                run.summary = "固定结果适配器已生成候选交付。".into();
+            } else {
+                let mut documents = Vec::new();
+                for source in sources {
+                    let (current, text) = Self::read_source(&project, source)?;
+                    ensure!(current.sha256 == source.sha256, "资料 {} 在排队后已改动，请重新排队", source.path);
+                    documents.push(json!({"source":source,"text":text}));
+                }
+                let prompt = format!("在当前独立工作树交付以下项目任务。只处理这个任务范围。保持待交付变更在本地，不要推送或合入。完成时用简短摘要说明实现。\n任务：{}\n资料：{}", encode(&run.task)?, encode(&documents)?);
+                let outcome = codex::execute(self, run, &worktree, &prompt, stop).await?;
+                run.summary = outcome;
+            }
+            ensure!(!stop.is_cancelled(), "运行已停止");
+            if run.skill.is_some() { self.event(&run.id, "skill", "已向 Codex 传入固定的 Skill 路径").await?; }
+            git(&worktree, &["add", "-A", "--", ".", ":(exclude).task-flow", ":(exclude).task-flow/**", ":(exclude).agents/skills/task-flow-run-*", ":(exclude).agents/skills/task-flow-run-*/**"]).await?;
+            git(&worktree, &["-c", "user.name=Task Flow", "-c", "user.email=task-flow@localhost", "-c", "core.hooksPath=/dev/null",
+                "commit", "--allow-empty", "-m", &format!("Task Flow candidate {}", run.id)]).await?;
+            let candidate = git(&worktree, &["rev-parse", "HEAD"]).await?;
+            git(&root, &["update-ref", &format!("refs/task-flow/runs/{}", run.id), &candidate]).await?;
+            run.candidate = Some(candidate.clone());
+            self.update_run(run, Phase::Verifying, "候选提交已固定，开始执行验收检查").await?;
+            for item in acceptance.iter().filter(|item| item.method == Method::Automated) {
+                ensure!(!stop.is_cancelled(), "运行已停止");
+                git(&worktree, &["reset", "--hard", &candidate]).await?;
+                git(&worktree, &["clean", "-ffdx"]).await?;
+                let check = self.execute_check(run, item, &worktree, &candidate, stop).await?;
+                let message = format!("{} {}", item.id, if check.passed { "通过" } else { "未通过" });
+                run.checks.push(check);
+                self.update_run(run, Phase::Verifying, &message).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        if execution.is_ok() {
+            if let Err(error) = git(&root, &["worktree", "remove", "--force", path]).await {
+                self.event(&run.id, "worktree", &format!("工作目录已保留：{error}")).await?;
+            }
+        } else {
+            self.event(&run.id, "worktree", &format!("工作目录已保留：{path}")).await?;
+        }
+        execution
+    }
+
+    async fn execute_check(&self, run: &Run, item: &Acceptance, cwd: &Path, candidate: &str, stop: &CancellationToken) -> Result<Check> {
+        let (exit_code, output) = if run.input.fixture {
+            let exists = cwd.join("task-flow-delivery.txt").is_file();
+            (Some(i32::from(!exists)), format!("fixture: task-flow-delivery.txt {}\n", if exists { "exists" } else { "missing" }))
+        } else if let Some((program, args)) = item.command.split_first() {
+            let mut command = Command::new(program);
+            command.args(args).current_dir(cwd).kill_on_drop(true);
+            let result = tokio::select! {
+                _ = stop.cancelled() => bail!("运行已停止"),
+                result = tokio::time::timeout(Duration::from_secs(600), command.output()) => result,
+            };
+            match result {
+                Ok(Ok(output)) => (output.status.code(), format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))),
+                Ok(Err(error)) => (None, format!("无法执行检查：{error}")),
+                Err(_) => (None, "检查超时".into()),
+            }
+        } else { (None, "验收项没有配置可执行检查。".into()) };
+        let relative = format!("artifacts/{}/{}.txt", run.id, item.id);
+        let destination = path_under(&self.home, &relative)?;
+        fs::create_dir_all(destination.parent().context("无效证据路径")?)?;
+        fs::write(destination, &output)?;
+        let mut evidence = vec![Evidence { id: id("E"), kind: "test_report".into(), path: relative, sha256: hash(output.as_bytes()) }];
+        for (kind, names) in [("screenshot", &["screenshot.png", "screenshot.jpg"][..]), ("video", &["video.mp4", "video.webm"][..])] {
+            for name in names {
+                let relative = format!(".task-flow-evidence/{}/{name}", item.id);
+                let expected = path_under(cwd, &relative)?;
+                if !expected.is_file() { continue; }
+                let bytes = fs::read(expected)?;
+                if bytes.is_empty() { continue; }
+                let relative = format!("artifacts/{}/{}-{name}", run.id, item.id);
+                fs::write(path_under(&self.home, &relative)?, &bytes)?;
+                evidence.push(Evidence { id: id("E"), kind: kind.into(), path: relative, sha256: hash(&bytes) });
+                break;
+            }
+        }
+        Ok(Check { acceptance_id: item.id.clone(), candidate: candidate.into(), passed: exit_code == Some(0),
+            command: if run.input.fixture { vec!["fixture".into(), "task-flow-delivery.txt".into()] } else { item.command.clone() },
+            exit_code, summary: output.chars().take(400).collect(), evidence })
+    }
+}
