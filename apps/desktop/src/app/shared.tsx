@@ -22,7 +22,7 @@ export function Status({ run, review }: { run?: Run; review?: Review }) {
     return <span className={"status " + (approved ? "status-good" : "status-warn")}><Icon />{approved ? "已验收" : "已退回"}</span>;
   }
   const Icon = run ? runIcons[run.phase] : Circle;
-  const style = !run ? "" : active(run) ? "status-blue" : reviewable(run) ? "status-warn" : "";
+  const style = !run ? "" : active(run) ? "status-active" : reviewable(run) ? "status-warn" : "";
   return <span className={"status " + style}><Icon />{run ? runLabels[run.phase] : "未开始"}</span>;
 }
 
