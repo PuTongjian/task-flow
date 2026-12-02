@@ -15,7 +15,7 @@ export type Acceptance = {
 type Base = { id: string; project_id: string; revision: number; title: string; sections: string[] };
 export type Project = Base & {
   kind: "project"; root: string; repo_path: string; documents: Source[];
-  default_rule_id?: string | null; preferred_skill?: string | null;
+  default_rule_id?: string | null; preferred_skill?: string | null; verification_skill?: string | null;
 };
 export type List = Base & { kind: "list"; position: number };
 export type Rule = Base & {
@@ -36,7 +36,7 @@ export type Check = { acceptance_id: string; candidate: string; passed: boolean;
 export type Run = {
   id: string; project_id: string; revision: number; task: Task; baseline: string; candidate?: string | null;
   skill?: Skill | null; session?: string | null; phase: Phase; created_at: string;
-  summary: string; checks: Check[]; input: RunInput;
+  summary: string; checks: Check[]; verification?: { skill: Skill; candidate?: string | null; session?: string | null; passed?: boolean | null; summary: string } | null; input: RunInput;
 };
 export type Review = {
   id: string; run_id: string; task_revision: number; run_revision: number; reviewer: string;
@@ -46,7 +46,7 @@ export type RunDetail = Run & {
   review?: Review | null; diff: string; evidence_errors: string[];
   events: { seq: number; at: string; kind: string; message: string }[];
 };
-export type Workspace = { project: Project; records: FlowRecord[]; runs: Run[]; reviews: Review[]; export_errors: string[] };
+export type Workspace = { project: Project; records: FlowRecord[]; runs: Run[]; reviews: Review[]; export_errors: { path: string; error: string }[]; repository_head?: string | null };
 export type DraftPreview = {
   draft: { id: string; tasks: Task[]; source: Source; rule: RuleVersion };
   overlaps: { proposed_id: string; existing_id: string; title: string }[];

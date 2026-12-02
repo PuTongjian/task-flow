@@ -18,7 +18,7 @@ export function Runs({ workspace, inbox, selected, select, refresh }: {
     {runs.length ? <div className="records">
       <div className="record-header"><span>任务 / Run</span><span>候选</span><span>状态</span><span>时间</span></div>
       {runs.map((run) => <button className="run-row" onClick={() => select(run.id)} key={run.id}>
-        <span><strong>{run.task.title}</strong><code>{short(run.id)}</code></span><code>{run.candidate ? short(run.candidate) : "—"}</code>
+        <span><strong>{run.task.title}</strong><code>{short(run.id)}</code></span><code>{run.candidate ? short(run.candidate) : "无"}</code>
         <Status run={run} review={workspace.reviews.find((review) => review.run_id === run.id)} /><time>{time(run.created_at)}</time><ChevronRight size={17} />
       </button>)}
     </div> : <Empty icon={inbox ? <Inbox /> : <GitBranch />} title={inbox ? "收件箱已清空" : "暂无运行记录"}>
@@ -37,7 +37,7 @@ function RunPage({ id, workspace, back, onRun, refresh }: {
   const [reviewer, setReviewer] = useState(localStorage.getItem("task-flow-reviewer") ?? "");
   const [note, setNote] = useState("");
   const [manual, setManual] = useState<string[]>([]);
-  const [file, setFile] = useState<{ name: string; url?: string; text?: string; mime: string }>();
+  const [file, setFile] = useState<{ name: string; url?: string; poster?: string; text?: string; mime: string }>();
   const knownVersion = workspace.runs.find((row) => row.id === id)?.revision;
   const knownReview = workspace.reviews.find((row) => row.run_id === id)?.id;
   useEffect(() => {
@@ -47,7 +47,10 @@ function RunPage({ id, workspace, back, onRun, refresh }: {
     const timer = setInterval(fetch, 2500);
     return () => { current = false; clearInterval(timer); };
   }, [id, knownVersion, knownReview]);
-  useEffect(() => () => { if (file?.url) URL.revokeObjectURL(file.url); }, [file]);
+  useEffect(() => () => {
+    if (file?.url) URL.revokeObjectURL(file.url);
+    if (file?.poster) URL.revokeObjectURL(file.poster);
+  }, [file]);
 
   if (!run) return <main className="page-main">
     <Button variant="ghost" onClick={back}><ArrowLeft />返回</Button>
@@ -74,7 +77,7 @@ function RunPage({ id, workspace, back, onRun, refresh }: {
     finally { setPending(false); }
   }
 
-  async function openEvidence(evidence: Evidence) {
+  async function openEvidence(evidence: Evidence, image?: Evidence) {
     setError("");
     try {
       const result = await call<{ kind: string; bytes: number[] }>("evidence", { run_id: id, evidence_id: evidence.id });
@@ -83,7 +86,12 @@ function RunPage({ id, workspace, back, onRun, refresh }: {
       else {
         const extension = evidence.path.split(".").pop();
         const mime = ({ png: "image/png", jpg: "image/jpeg", mp4: "video/mp4", webm: "video/webm" } as Record<string, string>)[extension || ""] || "application/octet-stream";
-        setFile({ name: evidence.id, mime, url: URL.createObjectURL(new Blob([bytes], { type: mime })) });
+        let poster;
+        if (image && result.kind === "video") {
+          const thumbnail = await call<{ bytes: number[] }>("evidence", { run_id: id, evidence_id: image.id }).catch(() => null);
+          if (thumbnail) poster = URL.createObjectURL(new Blob([Uint8Array.from(thumbnail.bytes)], { type: image.path.endsWith(".png") ? "image/png" : "image/jpeg" }));
+        }
+        setFile({ name: evidence.id, mime, poster, url: URL.createObjectURL(new Blob([bytes], { type: mime })) });
       }
     } catch (reason) { setError(String(reason)); }
   }
@@ -118,12 +126,19 @@ function RunPage({ id, workspace, back, onRun, refresh }: {
             <div className="evidence-main"><div className="evidence-label"><code>{criterion.id}</code><span>{criterion.method === "manual" ? "人工验收" : check ? check.passed ? "自动检查通过" : "自动检查未通过" : "待验证"}</span></div>
               <p>{criterion.expected}</p>
               {check && <>
-                <div className="check-result"><code>{check.command.join(" ") || "无检查命令"}</code><span>退出码 {check.exit_code ?? "—"}</span></div>
-                <div className="actions">{check.evidence.map((evidence) => <Button variant="outline" onClick={() => openEvidence(evidence)} key={evidence.id}><FileText />{({ test_report: "查看检查输出", screenshot: "查看截图", video: "播放录像" } as Record<string, string>)[evidence.kind] || evidence.kind}<ArrowUpRight /></Button>)}</div>
+                <div className="check-result"><code>{check.command.join(" ") || "无检查命令"}</code><span>退出码 {check.exit_code ?? "无"}</span></div>
+                <div className="actions">{check.evidence.map((evidence) => <Button variant="outline" onClick={() => openEvidence(evidence, check.evidence.find((asset) => asset.kind === "screenshot"))} key={evidence.id}><FileText />{({ test_report: "查看检查输出", screenshot: "查看截图", video: "播放录像" } as Record<string, string>)[evidence.kind] || evidence.kind}<ArrowUpRight /></Button>)}</div>
               </>}
             </div>
           </section>;
         })}
+        {item.verification && <section className="detail-section">
+          <h3>独立验证</h3>
+          <div className="detail-meta"><span>{item.verification.skill.name}</span>{item.verification.session && <code title={item.verification.session}>{short(item.verification.session)}</code>}
+            {item.verification.candidate && <code title={item.verification.candidate}>{short(item.verification.candidate)}</code>}
+            <span>{item.verification.passed == null ? "未验证" : item.verification.passed ? "已通过" : "未通过"}</span></div>
+          <p className="pre-wrap">{item.verification.summary}</p>
+        </section>}
         {item.summary && <section className="detail-section"><h3>运行摘要</h3><p className="pre-wrap">{item.summary}</p></section>}
       </div>}
       {tab === "diff" && <div className="run-content">{item.diff ? <pre className="code-block diff">{item.diff.split("\n").map((line, index) => <span className={line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-remove" : ""} key={index}>{line}{"\n"}</span>)}</pre> : <Empty icon={<FileCode2 />} title={item.candidate ? "候选无文件差异" : "候选尚未生成"} />}</div>}
@@ -157,7 +172,7 @@ function RunPage({ id, workspace, back, onRun, refresh }: {
     {file && <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setFile(undefined); }}>
       <section className="media-dialog" role="dialog" aria-modal="true" aria-label="证据预览">
         <div className="inspector-heading"><h2>证据预览</h2><Button autoFocus className="icon-only" variant="ghost" aria-label="关闭预览" onClick={() => setFile(undefined)} onKeyDown={(event) => { if (event.key === "Escape") setFile(undefined); }}><X /></Button></div>
-        {file.mime.startsWith("image/") ? <img src={file.url} alt={file.name} /> : file.mime.startsWith("video/") ? <video controls src={file.url} /> : <pre className="code-block">{file.text ?? ""}</pre>}
+        {file.mime.startsWith("image/") ? <img src={file.url} alt={file.name} /> : file.mime.startsWith("video/") ? <video controls preload="metadata" poster={file.poster} src={file.url} /> : <pre className="code-block">{file.text ?? ""}</pre>}
       </section>
     </div>}
   </div>;

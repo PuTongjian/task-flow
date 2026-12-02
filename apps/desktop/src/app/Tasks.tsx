@@ -48,7 +48,7 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
           {children.length ? <SquareStack /> : <Circle />}<span>{task.title}</span>
         </button>
         <div className="task-state">{children.length ? <span className="subprogress">{descendants.filter((child) => review(child)).length} / {descendants.length} 已验收</span> : <Status run={run} review={decision} />}</div>
-        <div className="task-run">{run ? <button className="text-button mono" onClick={() => onRun(run.id)} title={run.id}>{short(run.id)}</button> : <span className="muted">—</span>}</div>
+        <div className="task-run">{run ? <button className="text-button mono" onClick={() => onRun(run.id)} title={run.id}>{short(run.id)}</button> : <span className="muted">无</span>}</div>
       </div>
       {(!isClosed || isFiltering) && rows}
     </div>;

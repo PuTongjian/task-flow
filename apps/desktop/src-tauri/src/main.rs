@@ -2,12 +2,12 @@
 
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use task_flow_core::{Core, Operation};
 use tauri::{
     AppHandle, Manager, RunEvent, State, WindowEvent,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
-use task_flow_core::{Core, Operation};
 use tokio_util::sync::CancellationToken;
 
 struct Services {
@@ -19,7 +19,11 @@ struct Services {
 
 #[tauri::command]
 async fn dispatch(services: State<'_, Services>, operation: Operation) -> Result<Value, String> {
-    services.core.dispatch(operation, &services.stop).await.map_err(|error| format!("{error:#}"))
+    services
+        .core
+        .dispatch(operation, &services.stop)
+        .await
+        .map_err(|error| format!("{error:#}"))
 }
 
 fn show(app: &AppHandle) {
@@ -31,7 +35,9 @@ fn show(app: &AppHandle) {
 
 fn shutdown(app: &AppHandle) {
     let services = app.state::<Services>();
-    if services.quitting.swap(true, Ordering::AcqRel) { return; }
+    if services.quitting.swap(true, Ordering::AcqRel) {
+        return;
+    }
     services.stop.cancel();
     let stopped = services.stopped.clone();
     let handle = app.clone();
@@ -49,21 +55,32 @@ fn main() {
             })?;
             let stop = CancellationToken::new();
             let stopped = CancellationToken::new();
-            app.manage(Services { core: core.clone(), stop: stop.clone(), stopped: stopped.clone(), quitting: AtomicBool::new(false) });
+            app.manage(Services {
+                core: core.clone(),
+                stop: stop.clone(),
+                stopped: stopped.clone(),
+                quitting: AtomicBool::new(false),
+            });
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = core.serve_worker(stop).await { eprintln!("Task Flow Worker: {error:#}"); }
+                if let Err(error) = core.serve_worker(stop).await {
+                    eprintln!("Task Flow Worker: {error:#}");
+                }
                 stopped.cancel();
             });
             let open = MenuItem::with_id(app, "show", "打开 Task Flow", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 Task Flow", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
-            let mut tray = TrayIconBuilder::new().tooltip("Task Flow").menu(&menu)
+            let mut tray = TrayIconBuilder::new()
+                .tooltip("Task Flow")
+                .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show(app),
                     "quit" => shutdown(app),
                     _ => {}
                 });
-            if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
             tray.build(app)?;
             Ok(())
         })
@@ -77,7 +94,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("无法启动 Task Flow")
         .run(|app, event| match event {
-            RunEvent::ExitRequested { api, .. } if !app.state::<Services>().stopped.is_cancelled() => {
+            RunEvent::ExitRequested { api, .. }
+                if !app.state::<Services>().stopped.is_cancelled() =>
+            {
                 api.prevent_exit();
                 shutdown(app);
             }

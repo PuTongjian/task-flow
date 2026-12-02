@@ -50,6 +50,8 @@ pub enum Details {
         default_rule_id: Option<String>,
         #[serde(default)]
         preferred_skill: Option<String>,
+        #[serde(default)]
+        verification_skill: Option<String>,
     },
     List {
         #[serde(default)]
@@ -200,12 +202,23 @@ pub struct Check {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentVerification {
+    pub skill: Skill,
+    pub candidate: Option<String>,
+    pub session: Option<String>,
+    pub passed: Option<bool>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     pub project_id: String,
     pub revision: i64,
     pub task: Record,
     pub baseline: String,
+    #[serde(default)]
+    pub repo_path: Option<String>,
     pub candidate: Option<String>,
     pub skill: Option<Skill>,
     pub session: Option<String>,
@@ -213,6 +226,8 @@ pub struct Run {
     pub created_at: String,
     pub summary: String,
     pub checks: Vec<Check>,
+    #[serde(default)]
+    pub verification: Option<AgentVerification>,
     pub input: RunInput,
 }
 
@@ -279,10 +294,18 @@ pub struct Draft {
     pub project_id: String,
     pub source: Source,
     pub rule: RuleVersion,
+    #[serde(default)]
+    pub skill: Option<Skill>,
     pub list_id: String,
     pub base_tasks: Vec<(String, i64)>,
     pub tasks: Vec<Record>,
     pub applied: bool,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+pub struct ExportError {
+    pub path: String,
+    pub error: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -291,5 +314,6 @@ pub struct Workspace {
     pub records: Vec<Record>,
     pub runs: Vec<Run>,
     pub reviews: Vec<Review>,
-    pub export_errors: Vec<String>,
+    pub export_errors: Vec<ExportError>,
+    pub repository_head: Option<String>,
 }
