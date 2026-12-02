@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ArrowRight, ChevronDown, FolderGit2, GitBranch, GitPullRequest, Inbox, ListChecks, PanelLeft, Plus, Puzzle, Workflow, X } from "lucide-react";
+import { ArrowRight, FolderGit2, PanelLeft, Plus, Puzzle, Settings2, Workflow, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { call, desktop, type FlowRecord, type Project, type Workspace } from "../ipc";
 import { EditRecord, newRecord } from "./EditRecord";
@@ -10,19 +10,19 @@ import { Empty, ErrorState, Field, reviewable } from "./shared";
 import { Tasks } from "./Tasks";
 
 const nav = [
-  { id: "overview", label: "项目概览", icon: FolderGit2 },
-  { id: "tasks", label: "任务", icon: ListChecks },
-  { id: "planning", label: "拆分规则", icon: GitPullRequest },
-  { id: "runs", label: "运行记录", icon: GitBranch },
-  { id: "inbox", label: "审核收件箱", icon: Inbox },
-  { id: "extensions", label: "Skills 与 Plugins", icon: Puzzle },
+  { id: "overview", tab: "概览" },
+  { id: "tasks", tab: "任务" },
+  { id: "planning", tab: "拆分规则" },
+  { id: "runs", tab: "运行记录" },
+  { id: "inbox", tab: "审核收件箱" },
+  { id: "extensions", tab: "Skills 与 Plugins" },
 ] as const;
 type Page = (typeof nav)[number]["id"];
 type Editable = Exclude<FlowRecord, Project>;
 
 function readPage(): Page {
   const section = location.hash.slice(1);
-  return nav.find((entry) => entry.id === section)?.id ?? "tasks";
+  return nav.find((entry) => entry.id === section)?.id ?? "overview";
 }
 
 export function App() {
@@ -105,28 +105,42 @@ export function App() {
   function openRun(id: string) { setSelectedRun(id); navigate("runs"); refresh(); }
 
   return <div className="shell">
-    <header className="topbar">
-      <Button variant="ghost" className="icon-only mobile-nav-toggle" aria-label="切换导航" aria-expanded={mobileNav} onClick={() => setMobileNav(!mobileNav)}><PanelLeft /></Button>
-      <div className="brand"><div className="brand-mark"><Workflow size={20} strokeWidth={2.15} /></div><strong>Task Flow</strong></div>
-      <div className="topbar-path">{currentProject && <><span className="topbar-divider" /><FolderGit2 size={15} /><span>{currentProject.title}</span></>}</div>
-      <div className="topbar-actions"><Button onClick={() => setRegisterMode("project")} disabled={!desktop}><Plus />登记项目</Button></div>
-    </header>
-    <div className="shell-body">
-      <aside className={"sidebar " + (mobileNav ? "sidebar-open" : "")}>
-        <div className="project-switch">
-          <label htmlFor="project-selector">项目</label>
-          <div><FolderGit2 size={17} /><select id="project-selector" value={projectId} onChange={(event) => changeProject(event.target.value)} disabled={!projects.length}>
-            {!projects.length && <option value="">选择项目</option>}
-            {projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}
-          </select><ChevronDown size={14} /></div>
+    {mobileNav && <div className="sidebar-scrim" onClick={() => setMobileNav(false)} />}
+    <aside className={"sidebar " + (mobileNav ? "sidebar-open" : "")} aria-label="项目目录">
+      <div className="sidebar-brand">
+        <div className="brand-mark"><Workflow size={19} strokeWidth={2.15} /></div>
+        <div><strong>Task Flow</strong><span>任务与验证</span></div>
+      </div>
+      <div className="sidebar-section"><span>项目目录</span><span className="sidebar-count">{projects.length}</span></div>
+      <nav className="project-list" aria-label="项目目录">
+        {projects.map((project) => <button key={project.id} className="project-item" title={project.root}
+          aria-current={project.id === projectId ? "true" : undefined} onClick={() => changeProject(project.id)}>
+          <span className="project-avatar"><FolderGit2 size={16} /></span>
+          <span className="project-copy"><strong>{project.title}</strong><span>{project.root.split(/[\\/]/).at(-1)}</span></span>
+          {project.id === projectId && pendingReviews > 0 && <span className="nav-count">{pendingReviews}</span>}
+        </button>)}
+        {!projects.length && <p className="project-empty">还没有项目。登记一个本地 Git 仓库开始。</p>}
+      </nav>
+      <div className="sidebar-footer">
+        <Button variant="ghost" className="settings-button" onClick={() => setToast("设置功能正在准备中。")}><Settings2 /><span>设置</span></Button>
+      </div>
+    </aside>
+    <div className="workspace">
+      <header className="topbar">
+        <Button variant="ghost" className="icon-only mobile-nav-toggle" aria-label="打开项目目录" aria-expanded={mobileNav} onClick={() => setMobileNav(!mobileNav)}><PanelLeft /></Button>
+        <div className="topbar-context">
+          <span className="topbar-eyebrow">{currentProject ? "项目" : "工作区"}</span>
+          <span className="topbar-title">{currentProject?.title ?? "Task Flow"}</span>
+          {currentProject ? <span className="topbar-path" title={currentProject.root}><FolderGit2 size={14} /><span>{currentProject.root}</span></span>
+            : <span className="topbar-path"><span>管理项目、任务与验证证据</span></span>}
         </div>
-        <nav className="nav" aria-label="工作区">
-          {nav.map(({ id, label, icon: Icon }) => <a key={id} href={"#" + id}
-            onClick={(event) => { event.preventDefault(); navigate(id); }}
-            aria-current={page === id ? "page" : undefined}><Icon size={18} /><span>{label}</span>{id === "inbox" && pendingReviews > 0 && <span className="nav-count">{pendingReviews}</span>}</a>)}
-        </nav>
-        {currentProject && <div className="sidebar-footer" title={currentProject.root}><FolderGit2 size={15} /><span>{currentProject.root.split(/[\\/]/).at(-1)}</span></div>}
-      </aside>
+        <div className="topbar-actions"><Button onClick={() => setRegisterMode("project")} disabled={!desktop}><Plus />登记项目</Button></div>
+      </header>
+      {current && <nav className="project-nav" aria-label="项目导航">
+        {nav.map(({ id, tab }) => <a key={id} href={"#" + id}
+          onClick={(event) => { event.preventDefault(); navigate(id); }}
+          aria-current={page === id ? "page" : undefined}>{tab}{id === "inbox" && pendingReviews > 0 && <span className="nav-count">{pendingReviews}</span>}</a>)}
+      </nav>}
       <main className="stage" id="workspace">
         {error && <div className="stage-error"><ErrorState message={error} /></div>}
         {!desktop ? <div className="welcome"><Empty icon={<Workflow />} title="在桌面端打开 Task Flow"><p>从仓库根目录运行 <code>pnpm dev</code>，访问本地项目和运行记录。</p></Empty></div> :
@@ -137,7 +151,8 @@ export function App() {
             <h1>打开你的第一个项目</h1>
             <p>登记一个本地 Git 仓库，管理任务、运行记录和验收证据。</p>
             <div className="actions"><Button variant="primary" onClick={() => setRegisterMode("project")}><Plus />登记项目</Button>
-              <Button onClick={() => setRegisterMode("demo")}>试用演示项目<ArrowRight /></Button></div>
+              <Button onClick={() => setRegisterMode("demo")}>试用演示项目<ArrowRight /></Button>
+              <Button variant="ghost" onClick={() => navigate("extensions")}><Puzzle />Skills 与 Plugins</Button></div>
           </div></div> :
           !current ? <div className="loading-line" role="status">正在读取项目…</div> :
           page === "overview" ? <Overview key={current.project.id} workspace={current} refresh={refresh}
@@ -155,7 +170,7 @@ export function App() {
     {registerMode && <Register demo={registerMode === "demo"} close={() => setRegisterMode(undefined)} done={async (project) => {
       await getProjects();
       changeProject(project.id);
-      navigate("tasks");
+      navigate("overview");
       setRegisterMode(undefined);
       setToast("项目已打开。");
     }} />}
