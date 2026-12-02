@@ -241,6 +241,31 @@ impl Core {
         })
     }
 
+    pub async fn delete_project(&self, id: &str) -> Result<()> {
+        let mut tx = self.write().await?;
+        Self::project_in(&mut tx, id).await?;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE project_id=? AND phase IN ('executing','verifying')",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(active == 0, "项目有正在执行的运行，请先等待其结束或取消");
+        for statement in [
+            "DELETE FROM reviews WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)",
+            "DELETE FROM run_events WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)",
+            "DELETE FROM runs WHERE project_id=?",
+            "DELETE FROM drafts WHERE project_id=?",
+            "DELETE FROM exports WHERE project_id=?",
+            "DELETE FROM records WHERE project_id=?",
+            "DELETE FROM projects WHERE id=?",
+        ] {
+            sqlx::query(statement).bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn record_in(
         conn: &mut SqliteConnection,
         kind: &str,

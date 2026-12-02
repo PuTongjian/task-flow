@@ -49,6 +49,7 @@ fn shutdown(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let core = tauri::async_runtime::block_on(async {
                 Core::open(task_flow_core::data_dir()?).await

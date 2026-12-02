@@ -27,6 +27,9 @@ pub enum Operation {
     ProjectUpdate {
         record: Record,
     },
+    ProjectDelete {
+        project_id: String,
+    },
     ProjectDocumentRead {
         project_id: String,
         path: String,
@@ -129,6 +132,10 @@ impl Core {
             Operation::ProjectUpdate { record } => {
                 ensure!(record.details.kind() == "project", "需要项目记录");
                 (to_value(self.save(record).await?)?, true)
+            }
+            Operation::ProjectDelete { project_id } => {
+                self.delete_project(&project_id).await?;
+                (Value::Null, true)
             }
             Operation::ProjectDocumentRead {
                 project_id,

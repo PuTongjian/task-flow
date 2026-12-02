@@ -59,6 +59,9 @@
   --veil: #1d161e66;
   --panel-radius: 22px;
   --pill: 999px;
+  --nav-track: #f2f0f2;
+  --nav-pill: #fff;
+  --nav-pill-edge: #e2dfe2;
   --small-shadow: 0 1px 2px #1d161e14;
   --dialog-shadow: 0 14px 44px #1d161e29;
 }
@@ -87,6 +90,9 @@
     --danger-edge: #683742;
     --danger-soft: #391f27;
     --veil: #0009;
+    --nav-track: #1c1c1c;
+    --nav-pill: #303030;
+    --nav-pill-edge: #ffffff26;
     --small-shadow: none;
     --dialog-shadow: 0 14px 44px #0009;
   }

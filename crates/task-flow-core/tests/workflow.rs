@@ -1,5 +1,29 @@
-use task_flow_core::{Core, model::*};
+use task_flow_core::{Core, Operation, model::*};
 use tokio_util::sync::CancellationToken;
+
+#[tokio::test]
+async fn deleting_project_unregisters_records_and_keeps_repository() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let core = Core::open(dir.path().join("state")).await?;
+    let project = core.demo_project().await?;
+    let root = std::path::PathBuf::from(&project.root);
+    core.dispatch(
+        Operation::ProjectDelete {
+            project_id: project.record.id.clone(),
+        },
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert!(core.projects().await?.is_empty());
+    assert!(core.project(&project.record.id).await.is_err());
+    assert!(core.workspace(&project.record.id).await.is_err());
+    assert!(root.join("README.md").is_file());
+    assert!(root.join(".task-flow").is_dir());
+    let again = core.register_project(&root, None).await?;
+    assert_ne!(again.record.id, project.record.id);
+    assert_eq!(again.record.revision, 1);
+    Ok(())
+}
 
 #[tokio::test]
 async fn approval_checks_evidence_and_retry_preserves_history() -> anyhow::Result<()> {
