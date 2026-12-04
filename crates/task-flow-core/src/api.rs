@@ -65,6 +65,18 @@ pub enum Operation {
         record: Record,
     },
     RunEnqueue(RunInput),
+    RunStart {
+        input: RunInput,
+        task_revision: i64,
+    },
+    RunSubmit {
+        run_id: String,
+        summary: String,
+    },
+    RunFail {
+        run_id: String,
+        summary: String,
+    },
     RunGet {
         run_id: String,
     },
@@ -216,6 +228,18 @@ impl Core {
             }
             Operation::RecordSave { record } => (to_value(self.save(record).await?)?, true),
             Operation::RunEnqueue(input) => (to_value(self.enqueue(input).await?)?, true),
+            Operation::RunStart {
+                input,
+                task_revision,
+            } => (self.start_external(input, task_revision).await?, true),
+            Operation::RunSubmit { run_id, summary } => (
+                to_value(self.submit_external(&run_id, &summary).await?)?,
+                true,
+            ),
+            Operation::RunFail { run_id, summary } => (
+                to_value(self.fail_external(&run_id, &summary).await?)?,
+                true,
+            ),
             Operation::RunGet { run_id } => (to_value(self.run_detail(&run_id).await?)?, false),
             Operation::RunCancel { run_id } => (to_value(self.cancel(&run_id).await?)?, true),
             Operation::RunReview(input) => (to_value(self.review(input).await?)?, true),

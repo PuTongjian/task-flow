@@ -35,37 +35,18 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
   async function copyPrompt(task: Task, skill: string) {
     setCopying(true);
     try {
-      const { project, records } = workspace;
-      const checks = task.acceptance.map((item) => {
-        if (item.method !== "automated") return { ...item, command: [] };
-        if (item.command.length) return item;
-        const feature = records.find((record) => record.id === item.feature_id);
-        return { ...item, command: feature?.kind === "feature" ? feature.check : [] };
-      });
-      const managed = task.sources.some((source) => source.path.startsWith("task-flow:"))
-        || checks.some((item) => item.command.some((arg) => arg.startsWith("task-flow:")));
-      const files = managed ? await call<{ directory: string }>("project_files", { project_id: task.project_id }) : undefined;
-      const context = [
-        `项目：${project.title}`,
-        `项目目录：${project.root}`,
-        project.repo_path !== "." && `Git 仓库相对项目目录的路径：${project.repo_path}`,
-        files && `托管资料目录：${files.directory}。以 task-flow: 开头的路径相对此目录解析。`,
-        skill && `请使用 Skill：${skill}`,
-      ].filter(Boolean).join("\n");
-      const acceptance = checks.map((item) => [
-        `- ${item.id}（${item.method === "automated" ? "自动" : "人工"}）${item.expected}`,
-        item.command.length > 0 && `  检查命令参数：${JSON.stringify(item.command)}`,
-        item.required_evidence.length > 0 && `  所需证据：${item.required_evidence.join("、")}`,
-      ].filter(Boolean).join("\n")).join("\n");
-      const sources = task.sources.map((source) => `- ${source.path}${source.heading ? `（章节：${source.heading}）` : ""}`).join("\n");
+      const command = (...args: string[]) => JSON.stringify(["task-flow", "--data-dir", workspace.data_dir, ...args]);
+      const parent = tasks.some((item) => item.parent_id === task.id);
+      const target = parent ? "<叶子任务 ID>" : task.id;
       await writeText([
-        `请在以下项目中完成任务「${task.title}」（${task.id}，版本 ${task.revision}）。先阅读相关需求来源和仓库说明，再按任务范围实施并验证。`,
-        context,
-        ...taskSections.map((label, index) => task.sections[index]?.trim() && `## ${label}\n${task.sections[index]}`),
-        acceptance && `## 验收标准\n${acceptance}`,
-        sources && `## 需求来源（普通相对路径以项目目录为基准）\n${sources}`,
-        "完成后说明改动、验证结果和仍需人工确认的事项。",
-      ].filter(Boolean).join("\n\n"));
+        `请通过 Task Flow CLI 执行任务「${task.title}」（${task.id}）。以下命令以参数数组表示，请用本机终端或进程工具执行，并替换尖括号占位符。`,
+        `1. 读取当前任务，确认返回的 id 和 revision，并以返回的目标、范围、验收项和需求来源为准。\n${command("task", "get", "--project", task.project_id, task.id)}`,
+        ...(parent ? [`这是父任务。先列出项目任务，沿 parent_id 找到该任务下的叶子任务。每次处理一个叶子任务，先用 task get 读取它，并为每个叶子任务使用独立的请求 ID。\n${command("task", "list", "--project", task.project_id)}`] : []),
+        `2. 用读取到的 revision 开始运行。重试同一次开始操作时沿用同一个请求 ID。\n${command("run", "start", "--project", task.project_id, target, "--revision", "<任务 revision>", "--request-id", parent ? "<本叶子任务请求 ID>" : crypto.randomUUID(), ...(skill ? ["--skill", skill] : []))}`,
+        `3. 记下返回的 run.id。run.phase 为 executing 时，在返回的 worktree 中阅读仓库说明并实施 run.task 快照。若返回 skill_file，先读取该 Skill。对每份需求来源，用下面的命令读取。来源指定章节时附上 --heading 和章节名，并确认 source.sha256 与快照一致。其他阶段直接跳到第 5 步。\n${command("project", "document-read", task.project_id, "<来源 path>")}`,
+        `4. 在该 worktree 用 git add 和 git commit 本地提交本任务的文件，再用 CLI 提交候选。交付以本地候选提交为终点。Task Flow 从这个提交运行验收检查，桌面应用或托盘需保持运行以领取检查。若实施无法完成，用 run fail 记录原因。\n${command("run", "submit", "<Run ID>", "--summary", "<交付摘要>")}\n${command("run", "fail", "<Run ID>", "--summary", "<失败原因>")}`,
+        `5. 用 CLI 查询同一个 Run，查看 phase、candidate、checks 和 evidence_errors。已提交的候选在 queued 或 verifying 时继续查询，直到有验证结果，或确认桌面 Worker 未运行。向用户报告 Run ID、实际结果和仍需确认的事项。awaiting_review 表示可在 Task Flow 桌面端进行人工审核。\n${command("run", "get", "<Run ID>")}`,
+      ].join("\n\n"));
       onNotice("执行提示词已复制，可粘贴给 Agent。");
     } finally {
       setCopying(false);

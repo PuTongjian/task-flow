@@ -6,6 +6,31 @@ const MANAGED_FILE_PREFIX: &str = "task-flow:";
 
 impl Core {
     pub async fn enqueue(&self, input: RunInput) -> Result<Run> {
+        self.create_run(input, None).await
+    }
+
+    pub(crate) async fn start_external(
+        &self,
+        input: RunInput,
+        task_revision: i64,
+    ) -> Result<serde_json::Value> {
+        ensure!(
+            !input.fixture && input.request_id.is_some(),
+            "外部运行需要请求 ID"
+        );
+        let run = self.create_run(input, Some(task_revision)).await?;
+        let worktree = self.external_worktree(&run);
+        let skill_file = run.skill.as_ref().map(|_| {
+            self.home
+                .join("artifacts")
+                .join(&run.id)
+                .join("skill/SKILL.md")
+        });
+        Ok(json!({"run":run,"worktree":worktree,"skill_file":skill_file}))
+    }
+
+    async fn create_run(&self, input: RunInput, task_revision: Option<i64>) -> Result<Run> {
+        let external = task_revision.is_some();
         let mut tx = self.write().await?;
         if let Some(key) = &input.request_id {
             nonempty(key, "请求 ID")?;
@@ -20,7 +45,9 @@ impl Core {
                 ensure!(
                     previous.input.task_id == input.task_id
                         && previous.input.skill_path == input.skill_path
-                        && previous.input.fixture == input.fixture,
+                        && previous.input.fixture == input.fixture
+                        && previous.external == external
+                        && task_revision.is_none_or(|revision| previous.task.revision == revision),
                     "请求 ID 已用于另一次执行"
                 );
                 return Ok(previous);
@@ -29,6 +56,10 @@ impl Core {
         let project = Self::project_in(&mut tx, &input.project_id).await?;
         let mut task =
             Self::record_in(&mut tx, "task", &input.project_id, &input.task_id, None).await?;
+        ensure!(
+            task_revision.is_none_or(|revision| task.revision == revision),
+            "任务版本已变化，请重新读取任务"
+        );
         let records = Self::records_in(&mut tx, &input.project_id).await?;
         ensure!(!records.iter().any(|item| matches!(&item.details, Details::Task { parent_id: Some(parent), .. } if parent == &task.id)), "只有叶子任务可以执行");
         if let Details::Task {
@@ -65,6 +96,11 @@ impl Core {
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
         .await?;
+        if external {
+            let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE repo=? AND phase IN ('executing','verifying'))")
+                .bind(&repo).fetch_one(&mut *tx).await?;
+            ensure!(!active, "仓库已有执行中或验证中的 Run");
+        }
         let baseline = git(&root, &["rev-parse", "--verify", "HEAD"]).await?;
         let Details::Project {
             repo_path,
@@ -117,18 +153,119 @@ impl Core {
             candidate: None,
             skill,
             session: None,
-            phase: Phase::Queued,
+            phase: if external {
+                Phase::Executing
+            } else {
+                Phase::Queued
+            },
             created_at: now(),
             summary: String::new(),
             checks: vec![],
+            external,
             verification,
             input,
         };
-        sqlx::query("INSERT INTO runs (id,project_id,repo,task_id,request_id,phase,created_at,data) VALUES (?,?,?,?,?,'queued',?,?)")
+        sqlx::query("INSERT INTO runs (id,project_id,repo,task_id,request_id,phase,created_at,data) VALUES (?,?,?,?,?,?,?,?)")
             .bind(&run.id).bind(&run.project_id).bind(repo).bind(&run.task.id).bind(&run.input.request_id)
-            .bind(&run.created_at).bind(encode(&run)?).execute(&mut *tx).await?;
+            .bind(run.phase.as_str()).bind(&run.created_at).bind(encode(&run)?).execute(&mut *tx).await?;
         Self::save_run(&mut tx, &run).await?;
-        Self::event_in(&mut tx, &run.id, "queued", "已排队，输入与 Git 基线已固定").await?;
+        let message = if external {
+            "已创建独立 Git worktree，等待 Agent 交付"
+        } else {
+            "已排队，输入与 Git 基线已固定"
+        };
+        Self::event_in(&mut tx, &run.id, run.phase.as_str(), message).await?;
+        if external {
+            Self::add_worktree(&root, &self.external_worktree(&run), &run.baseline).await?;
+        }
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    fn external_worktree(&self, run: &Run) -> PathBuf {
+        self.home
+            .join("worktrees")
+            .join(format!("{}-agent", run.id))
+    }
+
+    async fn add_worktree(root: &Path, worktree: &Path, revision: &str) -> Result<()> {
+        fs::create_dir_all(worktree.parent().context("工作目录无效")?)?;
+        let path = worktree.to_str().context("无效工作目录")?;
+        git(root, &["worktree", "add", "--detach", path, revision]).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn submit_external(&self, id: &str, summary: &str) -> Result<Run> {
+        nonempty(summary, "交付摘要")?;
+        let mut tx = self.write().await?;
+        let mut run = Self::run_in(&mut tx, id).await?;
+        ensure!(run.external, "只有外部运行可以提交 Agent 交付");
+        if run.candidate.is_some() {
+            return Ok(run);
+        }
+        ensure!(run.phase == Phase::Executing, "外部 Run 当前无法提交");
+        let project = Self::project_in(&mut tx, &run.project_id).await?;
+        let root = Self::run_root(&project, &run)?;
+        let worktree = self.external_worktree(&run);
+        let worktree_root = git(&worktree, &["rev-parse", "--show-toplevel"]).await?;
+        ensure!(
+            Path::new(&worktree_root).canonicalize()? == worktree.canonicalize()?,
+            "外部 Run 工作树已变化"
+        );
+        ensure!(
+            git(
+                &worktree,
+                &["status", "--porcelain", "--untracked-files=normal"]
+            )
+            .await?
+            .is_empty(),
+            "请在外部工作树中提交本次交付后重试"
+        );
+        let candidate = git(&worktree, &["rev-parse", "HEAD"]).await?;
+        git(
+            &root,
+            &["merge-base", "--is-ancestor", &run.baseline, &candidate],
+        )
+        .await?;
+        git(
+            &root,
+            &[
+                "update-ref",
+                &format!("refs/task-flow/runs/{}", run.id),
+                &candidate,
+            ],
+        )
+        .await?;
+        run.candidate = Some(candidate);
+        run.summary = summary.into();
+        run.phase = Phase::Queued;
+        run.revision += 1;
+        Self::save_run(&mut tx, &run).await?;
+        Self::event_in(&mut tx, id, "queued", "Agent 已提交候选，等待验收检查").await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    pub(crate) async fn fail_external(&self, id: &str, summary: &str) -> Result<Run> {
+        nonempty(summary, "失败原因")?;
+        let mut tx = self.write().await?;
+        let mut run = Self::run_in(&mut tx, id).await?;
+        ensure!(
+            run.external && run.candidate.is_none(),
+            "只有未交付的外部运行可以报告执行失败"
+        );
+        if run.phase == Phase::Failed && run.summary == summary {
+            return Ok(run);
+        }
+        ensure!(
+            run.phase == Phase::Executing,
+            "外部 Run 当前无法报告执行失败"
+        );
+        run.phase = Phase::Failed;
+        run.summary = summary.into();
+        run.revision += 1;
+        Self::save_run(&mut tx, &run).await?;
+        Self::event_in(&mut tx, id, "failed", summary).await?;
         tx.commit().await?;
         Ok(run)
     }
@@ -490,6 +627,9 @@ impl Core {
                 .await?;
         for data in stranded {
             let mut run: Run = decode(data)?;
+            if run.external && run.phase == Phase::Executing {
+                continue;
+            }
             run.summary = "桌面进程中断，运行时的工作目录已保留。".into();
             if let Err(error) = self
                 .update_run(&mut run, Phase::Interrupted, "恢复了上次中断的运行")
@@ -544,10 +684,20 @@ impl Core {
             .fetch_optional(&mut *tx).await?;
         let Some(data) = next else { return Ok(false) };
         let mut run: Run = decode(data)?;
-        run.phase = Phase::Executing;
+        run.phase = if run.external {
+            Phase::Verifying
+        } else {
+            Phase::Executing
+        };
         run.revision += 1;
         Self::save_run(&mut tx, &run).await?;
-        Self::event_in(&mut tx, &run.id, "executing", "正在创建独立 Git worktree").await?;
+        Self::event_in(
+            &mut tx,
+            &run.id,
+            run.phase.as_str(),
+            "正在创建独立 Git worktree",
+        )
+        .await?;
         tx.commit().await?;
 
         let token = stop.child_token();
@@ -604,9 +754,13 @@ impl Core {
         let project = self.project(&run.project_id).await?;
         let root = Self::run_root(&project, run)?;
         let worktree = self.home.join("worktrees").join(&run.id);
-        fs::create_dir_all(worktree.parent().context("工作目录无效")?)?;
+        let checkout = if run.external {
+            run.candidate.as_deref().context("外部运行缺少候选提交")?
+        } else {
+            &run.baseline
+        };
+        Self::add_worktree(&root, &worktree, checkout).await?;
         let path = worktree.to_str().context("无效工作目录")?;
-        git(&root, &["worktree", "add", "--detach", path, &run.baseline]).await?;
         let details = run.task.clone();
         let Details::Task {
             acceptance,
@@ -617,29 +771,32 @@ impl Core {
             bail!("运行缺少任务定义")
         };
         let execution = async {
-            if run.input.fixture {
-                fs::write(worktree.join("task-flow-delivery.txt"), format!("{}\n{}\n", run.task.title, run.id))?;
-                run.summary = "固定结果适配器已生成候选交付。".into();
-            } else {
-                let mut documents = Vec::new();
-                for source in sources {
-                    let (current, text) = self.read_source(&project, source)?;
-                    ensure!(current.sha256 == source.sha256, "资料 {} 在排队后已改动，请重新排队", source.path);
-                    documents.push(json!({"source":source,"text":text}));
+            if !run.external {
+                if run.input.fixture {
+                    fs::write(worktree.join("task-flow-delivery.txt"), format!("{}\n{}\n", run.task.title, run.id))?;
+                    run.summary = "固定结果适配器已生成候选交付。".into();
+                } else {
+                    let mut documents = Vec::new();
+                    for source in sources {
+                        let (current, text) = self.read_source(&project, source)?;
+                        ensure!(current.sha256 == source.sha256, "资料 {} 在排队后已改动，请重新排队", source.path);
+                        documents.push(json!({"source":source,"text":text}));
+                    }
+                    let prompt = format!("在当前独立工作树交付以下项目任务。只处理这个任务范围。保持待交付变更在本地，不要推送或合入。完成时用简短摘要说明实现。\n任务：{}\n资料：{}", encode(&run.task)?, encode(&documents)?);
+                    run.summary = codex::execute(self, run, &worktree, &prompt, stop).await?;
                 }
-                let prompt = format!("在当前独立工作树交付以下项目任务。只处理这个任务范围。保持待交付变更在本地，不要推送或合入。完成时用简短摘要说明实现。\n任务：{}\n资料：{}", encode(&run.task)?, encode(&documents)?);
-                let outcome = codex::execute(self, run, &worktree, &prompt, stop).await?;
-                run.summary = outcome;
+                ensure!(!stop.is_cancelled(), "运行已停止");
+                if run.skill.is_some() { self.event(&run.id, "skill", "已向 Codex 传入固定的 Skill 路径").await?; }
+                git(&worktree, &["add", "-A", "--", ".", ":(exclude).task-flow", ":(exclude).task-flow/**", ":(exclude).agents/skills/task-flow-run-*", ":(exclude).agents/skills/task-flow-run-*/**"]).await?;
+                git(&worktree, &["-c", "user.name=Task Flow", "-c", "user.email=task-flow@localhost", "-c", "core.hooksPath=/dev/null",
+                    "commit", "--allow-empty", "-m", &format!("Task Flow candidate {}", run.id)]).await?;
+                let candidate = git(&worktree, &["rev-parse", "HEAD"]).await?;
+                git(&root, &["update-ref", &format!("refs/task-flow/runs/{}", run.id), &candidate]).await?;
+                run.candidate = Some(candidate);
+                self.update_run(run, Phase::Verifying, "候选提交已固定，开始执行验收检查").await?;
             }
             ensure!(!stop.is_cancelled(), "运行已停止");
-            if run.skill.is_some() { self.event(&run.id, "skill", "已向 Codex 传入固定的 Skill 路径").await?; }
-            git(&worktree, &["add", "-A", "--", ".", ":(exclude).task-flow", ":(exclude).task-flow/**", ":(exclude).agents/skills/task-flow-run-*", ":(exclude).agents/skills/task-flow-run-*/**"]).await?;
-            git(&worktree, &["-c", "user.name=Task Flow", "-c", "user.email=task-flow@localhost", "-c", "core.hooksPath=/dev/null",
-                "commit", "--allow-empty", "-m", &format!("Task Flow candidate {}", run.id)]).await?;
-            let candidate = git(&worktree, &["rev-parse", "HEAD"]).await?;
-            git(&root, &["update-ref", &format!("refs/task-flow/runs/{}", run.id), &candidate]).await?;
-            run.candidate = Some(candidate.clone());
-            self.update_run(run, Phase::Verifying, "候选提交已固定，开始执行验收检查").await?;
+            let candidate = run.candidate.clone().context("运行缺少候选提交")?;
             for item in acceptance.iter().filter(|item| item.method == Method::Automated) {
                 ensure!(!stop.is_cancelled(), "运行已停止");
                 git(&worktree, &["reset", "--hard", &candidate]).await?;

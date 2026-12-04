@@ -124,6 +124,30 @@ enum RunAction {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// 开始由当前 Agent 执行的任务，并返回独立工作树。
+    Start {
+        #[arg(long)]
+        project: String,
+        task_id: String,
+        #[arg(long)]
+        revision: i64,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        skill: Option<String>,
+    },
+    /// 提交外部工作树的本地 HEAD，等待 Task Flow 运行验收检查。
+    Submit {
+        run_id: String,
+        #[arg(long)]
+        summary: String,
+    },
+    /// 将外部运行标记为执行失败并记录原因。
+    Fail {
+        run_id: String,
+        #[arg(long)]
+        summary: String,
+    },
     Get {
         run_id: String,
     },
@@ -274,6 +298,24 @@ async fn main() -> Result<()> {
                 request_id,
                 fixture: false,
             }),
+            RunAction::Start {
+                project,
+                task_id,
+                revision,
+                request_id,
+                skill,
+            } => Operation::RunStart {
+                input: RunInput {
+                    project_id: project,
+                    task_id,
+                    skill_path: skill,
+                    request_id: Some(request_id),
+                    fixture: false,
+                },
+                task_revision: revision,
+            },
+            RunAction::Submit { run_id, summary } => Operation::RunSubmit { run_id, summary },
+            RunAction::Fail { run_id, summary } => Operation::RunFail { run_id, summary },
             RunAction::Get { run_id } => Operation::RunGet { run_id },
             RunAction::Cancel { run_id } => Operation::RunCancel { run_id },
         },

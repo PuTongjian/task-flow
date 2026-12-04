@@ -337,6 +337,7 @@ fn parse(path: &str, text: &str) -> std::result::Result<Managed, Diagnostic> {
             "phase",
             "created_at",
             "checks",
+            "external",
             "verification",
             "input",
         ],

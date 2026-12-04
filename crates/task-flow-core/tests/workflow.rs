@@ -2,6 +2,124 @@ use task_flow_core::{Core, Operation, model::*};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
+async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("state with spaces");
+    let core = Core::open(&state).await?;
+    let project = core.demo_project().await?;
+    let project_id = &project.record.id;
+    let mut task = core
+        .records(project_id)
+        .await?
+        .into_iter()
+        .find(|item| item.details.kind() == "task")
+        .unwrap();
+    let Details::Task { acceptance, .. } = &mut task.details else {
+        unreachable!()
+    };
+    acceptance.retain(|item| item.method == Method::Manual);
+    let task = core.save(task).await?;
+    let start = |revision, request: &str| Operation::RunStart {
+        input: RunInput {
+            project_id: project_id.clone(),
+            task_id: task.id.clone(),
+            request_id: Some(request.into()),
+            skill_path: None,
+            fixture: false,
+        },
+        task_revision: revision,
+    };
+    let stop = CancellationToken::new();
+    assert!(
+        core.dispatch(start(task.revision - 1, "old"), &stop)
+            .await
+            .is_err()
+    );
+    let started = core.dispatch(start(task.revision, "first"), &stop).await?;
+    assert_eq!(
+        core.dispatch(start(task.revision, "first"), &stop).await?,
+        started
+    );
+    let id = started["run"]["id"].as_str().unwrap();
+    let worktree = std::path::Path::new(started["worktree"].as_str().unwrap());
+    let desktop = Core::open(&state).await?;
+    assert!(!desktop.work_once(&stop).await?);
+    assert_eq!(
+        desktop.workspace(project_id).await?.runs[0].phase,
+        Phase::Executing
+    );
+    assert!(
+        core.dispatch(start(task.revision, "parallel"), &stop)
+            .await
+            .is_err()
+    );
+
+    let submit = || Operation::RunSubmit {
+        run_id: id.into(),
+        summary: "已交付外部变更".into(),
+    };
+    std::fs::write(worktree.join("external.txt"), "external delivery\n")?;
+    assert!(core.dispatch(submit(), &stop).await.is_err());
+    for args in [
+        vec!["add", "external.txt"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "commit",
+            "-m",
+            "External delivery",
+        ],
+    ] {
+        let result = std::process::Command::new("git")
+            .current_dir(worktree)
+            .args(args)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let submitted = core.dispatch(submit(), &stop).await?;
+    assert_eq!(submitted["phase"], "queued");
+    assert_eq!(core.dispatch(submit(), &stop).await?, submitted);
+    assert!(desktop.work_once(&stop).await?);
+    let detail = desktop.run_detail(id).await?;
+    assert_eq!(detail.run.phase, Phase::AwaitingReview);
+    assert_eq!(
+        detail.run.candidate.as_deref(),
+        submitted["candidate"].as_str()
+    );
+    assert!(detail.diff.contains("+external delivery"));
+    assert!(
+        !std::path::Path::new(&project.root)
+            .join("external.txt")
+            .exists()
+    );
+    assert!(detail.review.is_none());
+
+    let next = core.dispatch(start(task.revision, "second"), &stop).await?;
+    let failed_id = next["run"]["id"].as_str().unwrap();
+    let recorded = core
+        .dispatch(
+            Operation::RunFail {
+                run_id: failed_id.into(),
+                summary: "缺少本地依赖".into(),
+            },
+            &stop,
+        )
+        .await?;
+    assert_eq!(recorded["phase"], "failed");
+    assert_eq!(
+        desktop.run_detail(failed_id).await?.run.summary,
+        "缺少本地依赖"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_lists_persisted_drafts_until_applied_or_deleted() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let state = dir.path().join("state");

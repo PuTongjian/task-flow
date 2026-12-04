@@ -226,6 +226,8 @@ pub struct Run {
     pub created_at: String,
     pub summary: String,
     pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
     #[serde(default)]
     pub verification: Option<AgentVerification>,
     pub input: RunInput,
@@ -318,6 +320,7 @@ pub struct ExportError {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Workspace {
+    pub data_dir: std::path::PathBuf,
     pub project: Project,
     pub records: Vec<Record>,
     pub drafts: Vec<DraftSummary>,

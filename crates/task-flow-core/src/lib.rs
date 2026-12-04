@@ -627,6 +627,7 @@ impl Core {
             Err(_) => None,
         };
         Ok(Workspace {
+            data_dir: self.home.clone(),
             project,
             records,
             drafts,

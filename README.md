@@ -25,6 +25,8 @@ task-flow --help
 codex mcp add task-flow -- task-flow mcp
 ```
 
+在任务详情点击「复制执行提示词」，可将当前任务交给本机 Agent。提示词包含对应的项目 ID、任务 ID 和数据目录。Agent 通过 `task get` 获取当前版本，使用 `run start` 领取独立工作树，提交本地 Git 变更后用 `run submit` 交给桌面 Worker 验证。`run fail` 记录执行失败，`run get` 查看进度和结果。待审核的交付由用户在桌面端确认。
+
 也可通过本仓库的本地 Marketplace 安装产品 Skill 和 MCP。安装前，请确认启动 Codex 的环境能通过 `PATH` 找到 `task-flow`。
 
 ```sh
