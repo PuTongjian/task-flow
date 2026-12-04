@@ -3,6 +3,7 @@ mod codex;
 mod documents;
 pub mod model;
 mod planning;
+mod project_files;
 mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -63,7 +64,7 @@ fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn path_under(root: &Path, relative: &str) -> Result<PathBuf> {
+fn relative_path(relative: &str) -> Result<&Path> {
     let path = Path::new(relative);
     ensure!(
         !relative.is_empty()
@@ -73,6 +74,11 @@ fn path_under(root: &Path, relative: &str) -> Result<PathBuf> {
                 .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)),
         "无效相对路径 {relative}"
     );
+    Ok(path)
+}
+
+fn path_under(root: &Path, relative: &str) -> Result<PathBuf> {
+    let path = relative_path(relative)?;
     let root = root.canonicalize()?;
     let destination = root.join(path);
     let existing = destination
@@ -301,7 +307,8 @@ impl Core {
     pub async fn save(&self, record: Record) -> Result<Record> {
         let mut tx = self.write().await?;
         let project = Self::project_in(&mut tx, &record.project_id).await?;
-        let saved = Self::save_batch(&mut tx, &project, vec![record])
+        let saved = self
+            .save_batch(&mut tx, &project, vec![record])
             .await?
             .remove(0);
         tx.commit().await?;
@@ -309,6 +316,7 @@ impl Core {
     }
 
     async fn save_batch(
+        &self,
         conn: &mut SqliteConnection,
         project: &Project,
         mut changes: Vec<Record>,
@@ -355,7 +363,7 @@ impl Core {
                 } => {
                     for source in documents {
                         if source.sha256.is_none() {
-                            *source = Self::read_source(project, source)?.0;
+                            *source = self.read_source(project, source)?.0;
                         }
                     }
                 }
@@ -529,7 +537,11 @@ impl Core {
     }
 
     fn validate_source(root: &Path, source: &Source) -> Result<()> {
-        path_under(root, &source.path)?;
+        if let Some(path) = source.path.strip_prefix(project_files::FILE_REFERENCE) {
+            project_files::validate_file_path(path)?;
+        } else {
+            path_under(root, &source.path)?;
+        }
         if let Some(heading) = &source.heading {
             nonempty(heading, "引用章节")?;
         }
@@ -545,8 +557,11 @@ impl Core {
         Ok(())
     }
 
-    fn read_source(project: &Project, source: &Source) -> Result<(Source, String)> {
-        let path = path_under(Path::new(&project.root), &source.path)?;
+    fn read_source(&self, project: &Project, source: &Source) -> Result<(Source, String)> {
+        let path = match source.path.strip_prefix(project_files::FILE_REFERENCE) {
+            Some(path) => self.project_file_path(&project.record.id, path)?,
+            None => path_under(Path::new(&project.root), &source.path)?,
+        };
         let text =
             fs::read_to_string(&path).with_context(|| format!("无法读取资料 {}", source.path))?;
         let selected = if let Some(heading) = &source.heading {
@@ -562,7 +577,7 @@ impl Core {
     }
 
     pub async fn document_read(&self, project: &str, source: &Source) -> Result<(Source, String)> {
-        Self::read_source(&self.project(project).await?, source)
+        self.read_source(&self.project(project).await?, source)
     }
 
     async fn insert_record(conn: &mut SqliteConnection, record: &Record) -> Result<()> {
@@ -582,6 +597,7 @@ impl Core {
         let project = self.project(project).await?;
         let id = &project.record.id;
         let records = self.records(id).await?;
+        let drafts = self.ready_drafts(id).await?;
         let runs = sqlx::query_scalar(
             "SELECT data FROM runs WHERE project_id=? ORDER BY created_at DESC,id DESC",
         )
@@ -613,6 +629,7 @@ impl Core {
         Ok(Workspace {
             project,
             records,
+            drafts,
             runs,
             reviews,
             export_errors,
@@ -703,7 +720,8 @@ impl Core {
             if let Details::Project { documents, .. } = &mut updated.details {
                 documents.push(source);
             }
-            Self::save_batch(&mut tx, &project, vec![updated, task]).await?;
+            self.save_batch(&mut tx, &project, vec![updated, task])
+                .await?;
             tx.commit().await?;
         }
         self.flush_exports().await?;

@@ -463,7 +463,6 @@ struct ExportRow {
     path: String,
     content: String,
     last_hash: Option<String>,
-    root: String,
 }
 
 impl Core {
@@ -482,12 +481,18 @@ impl Core {
         let Some(_guard) = lock(&self.home, "exports.lock")? else {
             return Ok(());
         };
-        let rows: Vec<ExportRow> = sqlx::query_as("SELECT e.project_id,e.path,e.content,e.last_hash,p.root FROM exports e JOIN projects p ON p.id=e.project_id WHERE e.pending=1 ORDER BY e.project_id,e.path")
+        let projects: Vec<(String, String)> = sqlx::query_as("SELECT id,root FROM projects")
+            .fetch_all(&self.db)
+            .await?;
+        for (id, legacy) in projects {
+            self.migrate_documents(&id, Path::new(&legacy)).await?;
+        }
+        let rows: Vec<ExportRow> = sqlx::query_as("SELECT project_id,path,content,last_hash FROM exports WHERE pending=1 ORDER BY project_id,path")
             .fetch_all(&self.db).await?;
         for row in rows {
             let desired = hash(row.content.as_bytes());
             let result = (|| -> Result<()> {
-                let destination = path_under(Path::new(&row.root), &row.path)?;
+                let destination = path_under(&self.project_directory(&row.project_id)?, &row.path)?;
                 match fs::read(&destination) {
                     Ok(content) => {
                         let observed = hash(&content);
@@ -522,10 +527,66 @@ impl Core {
         Ok(())
     }
 
-    fn read_documents(
-        project: &Project,
-    ) -> Result<(Vec<(String, String, Managed)>, Vec<Diagnostic>)> {
-        let root = Path::new(&project.root);
+    // All callers hold the export lock while checking and copying legacy mirrors.
+    async fn migrate_documents(&self, id: &str, legacy_root: &Path) -> Result<PathBuf> {
+        let root = self.project_directory(id)?;
+        fs::create_dir_all(&root)?;
+        let marker = path_under(&root, ".legacy-documents-migrated")?;
+        if marker.is_file() {
+            return Ok(root);
+        }
+        let legacy = legacy_root.join(".task-flow");
+        if legacy.exists() {
+            for entry in WalkDir::new(&legacy).follow_root_links(false) {
+                let entry = entry?;
+                if !entry.file_type().is_file()
+                    || entry.path().extension().and_then(|ext| ext.to_str()) != Some("md")
+                {
+                    continue;
+                }
+                let relative = entry.path().strip_prefix(legacy_root)?;
+                let relative = relative.to_str().context("旧文档路径需要 UTF-8 编码")?;
+                let destination = path_under(&root, relative)?;
+                if destination.exists() {
+                    continue;
+                }
+                let parent = destination.parent().context("无效文档路径")?;
+                fs::create_dir_all(parent)?;
+                let mut copy = tempfile::NamedTempFile::new_in(parent)?;
+                copy.write_all(&fs::read(entry.path())?)?;
+                match copy.persist_noclobber(destination) {
+                    Ok(_) => {}
+                    Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+
+        let mut tx = self.write().await?;
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT path FROM exports WHERE project_id=? AND error IS NULL")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        for path in paths {
+            if !path_under(&root, &path)?.exists() {
+                sqlx::query("UPDATE exports SET last_hash=NULL WHERE project_id=? AND path=?")
+                    .bind(id)
+                    .bind(&path)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        sqlx::query("UPDATE exports SET pending=1 WHERE project_id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        fs::write(marker, [])?;
+        Ok(root)
+    }
+
+    fn read_documents(root: &Path) -> Result<(Vec<(String, String, Managed)>, Vec<Diagnostic>)> {
         let base = path_under(root, ".task-flow")?;
         let mut documents = Vec::new();
         let mut diagnostics = Vec::new();
@@ -566,7 +627,9 @@ impl Core {
 
     pub async fn lint(&self, id: &str) -> Result<Vec<Diagnostic>> {
         let project = self.project(id).await?;
-        let (docs, mut diagnostics) = Self::read_documents(&project)?;
+        let _guard = lock(&self.home, "exports.lock")?.context("文档正在导出，请重试检查")?;
+        let root = self.migrate_documents(id, Path::new(&project.root)).await?;
+        let (docs, mut diagnostics) = Self::read_documents(&root)?;
         let mut latest = HashMap::<String, (&str, Record)>::new();
         let mut versions = Vec::new();
         let mut runs = HashMap::new();
@@ -728,6 +791,8 @@ impl Core {
 
     pub async fn document_conflict(&self, id: &str, path: &str) -> Result<Value> {
         let project = self.project(id).await?;
+        let _guard = lock(&self.home, "exports.lock")?.context("文档正在导出，请重试")?;
+        let root = self.migrate_documents(id, Path::new(&project.root)).await?;
         let (app,): (String,) = sqlx::query_as(
             "SELECT content FROM exports WHERE project_id=? AND path=? AND error IS NOT NULL",
         )
@@ -736,7 +801,7 @@ impl Core {
         .fetch_optional(&self.db)
         .await?
         .context("文档冲突已解决或不存在")?;
-        let external = match fs::read_to_string(path_under(Path::new(&project.root), path)?) {
+        let external = match fs::read_to_string(path_under(&root, path)?) {
             Ok(content) => Some(content),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
@@ -760,8 +825,9 @@ impl Core {
         use_external: bool,
     ) -> Result<()> {
         let guard = lock(&self.home, "exports.lock")?.context("文档正在导出，请重试")?;
+        let project = self.project(id).await?;
+        let root = self.migrate_documents(id, Path::new(&project.root)).await?;
         let mut tx = self.write().await?;
-        let project = Self::project_in(&mut tx, id).await?;
         let app: String = sqlx::query_scalar(
             "SELECT content FROM exports WHERE project_id=? AND path=? AND error IS NOT NULL",
         )
@@ -770,7 +836,7 @@ impl Core {
         .fetch_optional(&mut *tx)
         .await?
         .context("文档冲突已解决或不存在")?;
-        let external = match fs::read(path_under(Path::new(&project.root), path)?) {
+        let external = match fs::read(path_under(&root, path)?) {
             Ok(content) => Some(content),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
@@ -791,7 +857,7 @@ impl Core {
                 Self::record_in(&mut tx, record.details.kind(), id, &record.id, None).await?;
             ensure!(record.project_id == id, "文件属于其他项目");
             record.revision = current.revision;
-            Self::save_batch(&mut tx, &project, vec![record]).await?;
+            self.save_batch(&mut tx, &project, vec![record]).await?;
         } else if let (Some(content), Some(observed)) = (external, external_hash) {
             let backup = self.home.join("document-conflicts").join(id).join(observed);
             fs::create_dir_all(backup.parent().context("备份路径无效")?)?;
@@ -813,8 +879,9 @@ impl Core {
     pub async fn import(&self, id: &str) -> Result<Vec<Record>> {
         let project = self.project(id).await?;
         let guard = lock(&self.home, "exports.lock")?.context("文档正在导出，请重试导入")?;
+        let root = self.migrate_documents(id, Path::new(&project.root)).await?;
         let mut tx = self.write().await?;
-        let (docs, diagnostics) = Self::read_documents(&project)?;
+        let (docs, diagnostics) = Self::read_documents(&root)?;
         ensure!(
             diagnostics.is_empty(),
             "{}",
@@ -867,7 +934,7 @@ impl Core {
             }
             changes.push(record);
         }
-        let saved = Self::save_batch(&mut tx, &project, changes).await?;
+        let saved = self.save_batch(&mut tx, &project, changes).await?;
         tx.commit().await?;
         drop(guard);
         self.flush_exports().await?;

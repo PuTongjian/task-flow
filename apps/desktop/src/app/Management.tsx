@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, BookOpenCheck, FileText, GitPullRequest, Plus, Puzzle, RefreshCw, WandSparkles } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { call, type DraftPreview, type Rule, type Skill, type Workspace } from "../ipc";
@@ -7,6 +7,7 @@ import { Empty, ErrorState, Field, PageHeading, short } from "./shared";
 export function Planning({ workspace, edit, refresh }: { workspace: Workspace; edit: (rule?: Rule) => void; refresh: () => void }) {
   const rules = workspace.records.filter((row) => row.kind === "rule");
   const lists = workspace.records.filter((row) => row.kind === "list");
+  const drafts = workspace.drafts ?? [];
   const [rule, setRule] = useState(workspace.project.default_rule_id || "");
   const [list, setList] = useState("");
   const [path, setPath] = useState("");
@@ -15,6 +16,11 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (preview) previewHeading.current?.focus();
+  }, [preview]);
 
   async function prepare(event: FormEvent) {
     event.preventDefault();
@@ -25,6 +31,17 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
     try {
       setPreview(await call("plan_generate", { project_id: workspace.project.id, rule_id: rule || rules[0]?.id,
         list_id: list || lists[0]?.id, source: { path, heading: heading || null } }));
+    } catch (reason) { setError(String(reason)); }
+    finally { setPending(false); }
+  }
+
+  async function openDraft(id: string) {
+    setPending(true);
+    setError("");
+    setMessage("");
+    setPreview(undefined);
+    try {
+      setPreview(await call<DraftPreview>("plan_preview", { draft_id: id }));
     } catch (reason) { setError(String(reason)); }
     finally { setPending(false); }
   }
@@ -56,12 +73,29 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
             <Field label="拆分规则"><select value={rule || rules[0]?.id || ""} onChange={(event) => setRule(event.target.value)}>{rules.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>
             <Field label="目标清单"><select value={list || lists[0]?.id || ""} onChange={(event) => setList(event.target.value)}>{lists.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></Field>
           </div>
-          <Button type="submit" variant="primary" disabled={pending || !lists.length}><WandSparkles />{pending ? "正在生成…" : "生成预览"}</Button>
+          <Button type="submit" variant="primary" disabled={pending || !lists.length}><WandSparkles />生成预览</Button>
         </form>
       </section>
     </>}
+    {drafts.length > 0 && <section className="overview-panel">
+      <h2><FileText />待确认草稿</h2>
+      {drafts.map((draft) => {
+        const draftRule = rules.find((item) => item.id === draft.rule.id);
+        const draftList = lists.find((item) => item.id === draft.list_id);
+        const ruleChanged = draftRule?.revision !== draft.rule.version;
+        return <div className="resource-row" key={draft.id}>
+          <button className="doc-link" disabled={pending || ruleChanged} onClick={() => void openDraft(draft.id)}>
+            <strong>{draft.source.path}{draft.source.heading && " · " + draft.source.heading}</strong>
+            <span>{draftList?.title ?? draft.list_id}</span>
+            <span>{draftRule?.title ?? draft.rule.id} · 版本 {draft.rule.version}</span>
+            {ruleChanged ? <span>规则已变更，请重新生成</span> : <ArrowUpRight />}
+          </button>
+          <code title={draft.id}>{short(draft.id)}</code>
+        </div>;
+      })}
+    </section>}
     {preview && <section className="overview-panel">
-      <div className="section-heading"><h2>草稿预览</h2><code title={preview.draft.id}>{short(preview.draft.id)}</code></div>
+      <div className="section-heading"><h2 ref={previewHeading} tabIndex={-1}>草稿预览</h2><code title={preview.draft.id}>{short(preview.draft.id)}</code></div>
       {preview.draft.tasks.map((task) => {
         const previous = preview.updates.find((update) => update.after.id === task.id)?.before;
         return <details key={task.id} className="draft-row"><summary>{task.revision ? "更新" : "新增"} {task.title}</summary>
@@ -72,7 +106,7 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
         </details>;
       })}
       {preview.overlaps.map((overlap) => <ErrorState key={overlap.proposed_id + overlap.existing_id} message={"发现同名任务 " + overlap.title + "（" + short(overlap.existing_id) + "）"} />)}
-      <div className="actions"><Button onClick={() => setPreview(undefined)}>放弃预览</Button><Button variant="primary" disabled={pending} onClick={async () => {
+      <div className="actions"><Button disabled={pending} onClick={() => setPreview(undefined)}>关闭预览</Button><Button variant="primary" disabled={pending} onClick={async () => {
         setPending(true);
         setError("");
         try {

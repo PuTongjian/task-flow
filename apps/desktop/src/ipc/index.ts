@@ -46,9 +46,10 @@ export type RunDetail = Run & {
   review?: Review | null; diff: string; evidence_errors: string[];
   events: { seq: number; at: string; kind: string; message: string }[];
 };
-export type Workspace = { project: Project; records: FlowRecord[]; runs: Run[]; reviews: Review[]; export_errors: { path: string; error: string }[]; repository_head?: string | null };
+export type Workspace = { project: Project; records: FlowRecord[]; drafts?: DraftSummary[]; runs: Run[]; reviews: Review[]; export_errors: { path: string; error: string }[]; repository_head?: string | null };
+export type DraftSummary = { id: string; source: Source; rule: RuleVersion; list_id: string };
 export type DraftPreview = {
-  draft: { id: string; tasks: Task[]; source: Source; rule: RuleVersion };
+  draft: DraftSummary & { tasks: Task[] };
   overlaps: { proposed_id: string; existing_id: string; title: string }[];
   updates: { before: Task; after: Task }[];
 };

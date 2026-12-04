@@ -81,6 +81,20 @@ enum ProjectAction {
         #[arg(long)]
         heading: Option<String>,
     },
+    Files {
+        project_id: String,
+    },
+    FileRead {
+        project_id: String,
+        path: String,
+    },
+    FileWrite {
+        project_id: String,
+        path: String,
+        input: PathBuf,
+        #[arg(long)]
+        expected_sha256: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -226,6 +240,21 @@ async fn main() -> Result<()> {
                 project_id,
                 path,
                 heading,
+            },
+            ProjectAction::Files { project_id } => Operation::ProjectFiles { project_id },
+            ProjectAction::FileRead { project_id, path } => {
+                Operation::ProjectFileRead { project_id, path }
+            }
+            ProjectAction::FileWrite {
+                project_id,
+                path,
+                input,
+                expected_sha256,
+            } => Operation::ProjectFileWrite {
+                project_id,
+                path,
+                text: std::fs::read_to_string(input)?,
+                expected_sha256,
             },
         },
         Command::Task { action } => action.operation("task")?,

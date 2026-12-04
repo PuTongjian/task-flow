@@ -2,9 +2,105 @@ use task_flow_core::{Core, Operation, model::*};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
+async fn workspace_lists_persisted_drafts_until_applied() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("state");
+    let desktop = Core::open(&state).await?;
+    let project = desktop.demo_project().await?;
+    let project_id = &project.record.id;
+    let rule = desktop
+        .save(Record {
+            id: String::new(),
+            project_id: project_id.clone(),
+            revision: 0,
+            title: "页面拆分".into(),
+            sections: vec![],
+            details: Details::Rule {
+                granularity: "一页一个任务".into(),
+                require_source: true,
+                require_verification: true,
+                planning_skill: None,
+            },
+        })
+        .await?;
+    let workspace = desktop.workspace(project_id).await?;
+    let initial_records = workspace.records.len();
+    let list_id = workspace
+        .records
+        .iter()
+        .find(|row| row.details.kind() == "list")
+        .unwrap()
+        .id
+        .clone();
+    let cli = Core::open(&state).await?;
+    let (draft, _, _) = cli
+        .prepare(DraftInput {
+            project_id: project_id.clone(),
+            rule_id: rule.id.clone(),
+            list_id: list_id.clone(),
+            source: Source {
+                path: "requirements.md".into(),
+                heading: Some("人工审核".into()),
+                sha256: None,
+            },
+        })
+        .await?;
+    assert!(desktop.workspace(project_id).await?.drafts.is_empty());
+    let stop = CancellationToken::new();
+    cli.dispatch(
+        serde_json::from_value(serde_json::json!({
+            "op": "plan_preview",
+            "args": {"draft_id": &draft.id, "tasks": [{
+                "key": "example",
+                "title": "草稿任务",
+                "goal": "完成示例",
+                "scope": "README.md",
+                "verification": "人工复查",
+                "acceptance": [{"id": "AC-001", "method": "manual", "expected": "可复查"}]
+            }]}
+        }))?,
+        &stop,
+    )
+    .await?;
+
+    let workspace = desktop.workspace(project_id).await?;
+    assert_eq!(workspace.records.len(), initial_records);
+    assert_eq!(workspace.drafts.len(), 1);
+    let summary = &workspace.drafts[0];
+    assert_eq!(summary.id, draft.id);
+    assert_eq!(summary.source, draft.source);
+    assert_eq!(summary.rule.id, rule.id);
+    assert_eq!(summary.list_id, list_id);
+    let preview = desktop
+        .dispatch(
+            Operation::PlanPreview {
+                draft_id: summary.id.clone(),
+                tasks: None,
+            },
+            &stop,
+        )
+        .await?;
+    assert_eq!(preview["draft"]["tasks"][0]["title"], "草稿任务");
+    desktop
+        .dispatch(
+            Operation::PlanApply {
+                draft_id: summary.id.clone(),
+            },
+            &stop,
+        )
+        .await?;
+    let workspace = desktop.workspace(project_id).await?;
+    assert!(workspace.drafts.is_empty());
+    assert_eq!(workspace.records.len(), initial_records + 1);
+    assert!(workspace.records.iter().any(|row| row.title == "草稿任务"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn deleting_project_unregisters_records_and_keeps_repository() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let core = Core::open(dir.path().join("state")).await?;
+    let state = dir.path().join("state");
+    let core = Core::open(&state).await?;
     let project = core.demo_project().await?;
     let root = std::path::PathBuf::from(&project.root);
     core.dispatch(
@@ -18,7 +114,14 @@ async fn deleting_project_unregisters_records_and_keeps_repository() -> anyhow::
     assert!(core.project(&project.record.id).await.is_err());
     assert!(core.workspace(&project.record.id).await.is_err());
     assert!(root.join("README.md").is_file());
-    assert!(root.join(".task-flow").is_dir());
+    assert!(!root.join(".task-flow").exists());
+    assert!(
+        state
+            .join("projects")
+            .join(&project.record.id)
+            .join(".task-flow")
+            .is_dir()
+    );
     let again = core.register_project(&root, None).await?;
     assert_ne!(again.record.id, project.record.id);
     assert_eq!(again.record.revision, 1);
@@ -73,13 +176,64 @@ async fn approval_checks_evidence_and_retry_preserves_history() -> anyhow::Resul
     assert_ne!(first.id, second.id);
     core.flush_exports().await?;
     drop(core);
-    let reopened = Core::open(state).await?;
+    let reopened = Core::open(&state).await?;
     assert!(reopened.run_detail(&first.id).await?.review.is_some());
     assert!(
-        std::path::Path::new(&project.root)
+        state
+            .join("projects")
+            .join(&project.record.id)
             .join(format!(".task-flow/runs/{}/review.md", first.id))
             .is_file()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn migrates_legacy_markdown_and_keeps_external_conflict() -> anyhow::Result<()> {
+    use std::{fs, path::Path};
+
+    let dir = tempfile::tempdir()?;
+    let state = dir.path().join("state");
+    let core = Core::open(&state).await?;
+    let project = core.demo_project().await?;
+    let id = &project.record.id;
+    let storage = state.join("projects").join(id);
+    let legacy = Path::new(&project.root).join(".task-flow");
+    fs::rename(storage.join(".task-flow"), &legacy)?;
+    fs::remove_file(storage.join(".legacy-documents-migrated"))?;
+
+    let path = ".task-flow/project.md";
+    let legacy_project = Path::new(&project.root).join(path);
+    let external = fs::read_to_string(&legacy_project)? + "\n外部修改\n";
+    fs::write(&legacy_project, &external)?;
+    let central_project = storage.join(path);
+
+    let mut updated = project.record.clone();
+    updated.sections = vec!["应用修改".into()];
+    core.save(updated).await?;
+    core.flush_exports().await?;
+
+    assert_eq!(fs::read_to_string(&central_project)?, external);
+    let conflict = core.document_conflict(id, path).await?;
+    assert_eq!(conflict["external"], external);
+    assert!(conflict["app"].as_str().unwrap().contains("应用修改"));
+    assert!(
+        core.lint(id)
+            .await?
+            .iter()
+            .any(|entry| entry.rule_id == "TF007")
+    );
+    core.resolve_document(
+        id,
+        path,
+        conflict["app_hash"].as_str().unwrap(),
+        conflict["external_hash"].as_str(),
+        false,
+    )
+    .await?;
+    assert!(fs::read_to_string(central_project)?.contains("应用修改"));
+    assert_eq!(fs::read_to_string(legacy_project)?, external);
+    assert!(core.lint(id).await?.is_empty());
     Ok(())
 }
 

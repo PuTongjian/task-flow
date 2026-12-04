@@ -3,6 +3,7 @@ import { Archive, ArrowUpRight, BookOpen, FileText, FolderGit2, GitBranch, Map, 
 import { Button } from "../components/ui/button";
 import { call, type Diagnostic, type Feature, type Project, type Skill, type Source, type Workspace } from "../ipc";
 import { ErrorState, Field, PageHeading, short } from "./shared";
+import { ProjectFiles } from "./ProjectFiles";
 
 export function Overview({ workspace, refresh, feature }: { workspace: Workspace; refresh: () => void; feature: (item?: Feature) => void }) {
   const project = workspace.project;
@@ -99,11 +100,12 @@ export function Overview({ workspace, refresh, feature }: { workspace: Workspace
       {!project.documents.length && <p className="muted">尚未登记需求或基础资料。</p>}
       {selected && <details open><summary>{selected.source.path} <code>{short(selected.source.sha256 || "")}</code></summary><pre className="source-text">{selected.text}</pre></details>}
       <form className="inline-form" onSubmit={register}>
-        <Field label="项目相对路径"><input required value={sourcePath} placeholder="docs/requirements.md" onChange={(event) => setSourcePath(event.target.value)} /></Field>
+        <Field label="资料路径"><input required value={sourcePath} placeholder="docs/requirements.md 或 task-flow:requirements.md" onChange={(event) => setSourcePath(event.target.value)} /></Field>
         <Field label="章节（可选）"><input value={heading} onChange={(event) => setHeading(event.target.value)} /></Field>
         <Button type="submit" disabled={pending}><Plus />登记资料</Button>
       </form>
     </section>
+    <ProjectFiles key={project.id} projectId={project.id} />
     <section className="overview-panel">
       <div className="section-heading"><h2><Map />功能地图</h2><Button onClick={() => feature()}><Plus />新建功能</Button></div>
       {workspace.records.filter((row) => row.kind === "feature").map((item) => <button className="record-row" key={item.id} onClick={() => feature(item)}><strong>{item.title}</strong><span>{item.entrance}</span><ArrowUpRight size={16} /></button>)}

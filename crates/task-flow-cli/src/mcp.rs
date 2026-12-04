@@ -60,6 +60,20 @@ struct ProjectDocumentReadArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ProjectFileReadArgs {
+    project_id: String,
+    path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProjectFileWriteArgs {
+    project_id: String,
+    path: String,
+    text: String,
+    expected_sha256: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct PlanPrepareArgs {
     project_id: String,
     rule_id: String,
@@ -228,7 +242,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read a project-relative Markdown document or a unique heading with its digest."
+        description = "Read Markdown or a unique heading with its digest. Use a repository-relative path or a task-flow: managed file reference."
     )]
     async fn project_document_read(
         &self,
@@ -242,6 +256,44 @@ impl Server {
             project_id,
             path,
             heading,
+        })
+        .await
+    }
+
+    #[tool(description = "List a project's centrally managed files and their storage directory.")]
+    async fn project_files(
+        &self,
+        Parameters(ProjectGetArgs { project_id }): Parameters<ProjectGetArgs>,
+    ) -> ToolResult {
+        self.call(Operation::ProjectFiles { project_id }).await
+    }
+
+    #[tool(description = "Read a centrally managed text file and its content digest.")]
+    async fn project_file_read(
+        &self,
+        Parameters(ProjectFileReadArgs { project_id, path }): Parameters<ProjectFileReadArgs>,
+    ) -> ToolResult {
+        self.call(Operation::ProjectFileRead { project_id, path })
+            .await
+    }
+
+    #[tool(
+        description = "Create a managed text file, or edit one by passing its current digest as expected_sha256."
+    )]
+    async fn project_file_write(
+        &self,
+        Parameters(ProjectFileWriteArgs {
+            project_id,
+            path,
+            text,
+            expected_sha256,
+        }): Parameters<ProjectFileWriteArgs>,
+    ) -> ToolResult {
+        self.call(Operation::ProjectFileWrite {
+            project_id,
+            path,
+            text,
+            expected_sha256,
         })
         .await
     }

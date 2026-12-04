@@ -1,6 +1,6 @@
 # Task Flow
 
-Task Flow 在本机管理 Git 项目的需求、任务、候选提交与人工审核。桌面、CLI 和 MCP 共用 SQLite，项目记录同步到项目根目录的 `.task-flow/`。
+Task Flow 在本机管理 Git 项目的需求、任务、候选提交与人工审核。桌面、CLI 和 MCP 共用 SQLite。每个项目的任务记录和托管文件存放在应用数据目录的 `projects/<项目 ID>/` 下。
 
 ## 启动
 
@@ -13,7 +13,9 @@ pnpm dev
 
 可选「试用演示项目」，在独立仓库体验检查证据、代码差异、人工通过和重跑。真实运行使用本机 Codex CLI 的登录和配置。若桌面找不到 CLI，可在启动时用 `TASK_FLOW_CODEX` 指定 Codex 可执行文件。桌面、CLI 和 MCP 都可通过 `TASK_FLOW_DATA_DIR` 共用一个指定的数据目录。
 
-自动检查是参数数组，第一项为可执行文件。检查从固定候选提交启动。检查进程可将 `screenshot.png`、`screenshot.jpg`、`video.mp4` 或 `video.webm` 写入 `TASK_FLOW_EVIDENCE_DIR`，Worker 会收录这些文件和命令输出。
+在「项目概览 → 项目文件」维护 Markdown、JSON 和脚本。托管文件可用 `task-flow:<相对路径>` 登记为需求资料，也可在检查命令中引用。来自桌面、CLI 或 MCP 的已预览草稿可在「拆分规则 → 待确认草稿」打开。
+
+自动检查是参数数组，第一项为可执行文件。Worker 在入队时固定命令显式引用的托管文件，从候选工作树执行，并通过 `TASK_FLOW_BASELINE` 提供起始提交。检查进程可将 `screenshot.png`、`screenshot.jpg`、`video.mp4` 或 `video.webm` 写入 `TASK_FLOW_EVIDENCE_DIR`，Worker 会收录这些文件和命令输出。
 
 ## CLI 与 Codex
 

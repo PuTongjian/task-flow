@@ -21,7 +21,7 @@ impl Core {
     pub async fn prepare(&self, input: DraftInput) -> Result<(Draft, String, Record)> {
         let mut tx = self.write().await?;
         let project = Self::project_in(&mut tx, &input.project_id).await?;
-        let (source, text) = Self::read_source(&project, &input.source)?;
+        let (source, text) = self.read_source(&project, &input.source)?;
         let rule =
             Self::record_in(&mut tx, "rule", &input.project_id, &input.rule_id, None).await?;
         Self::record_in(&mut tx, "list", &input.project_id, &input.list_id, None).await?;
@@ -68,6 +68,19 @@ impl Core {
         Ok((draft, text, rule))
     }
 
+    pub(crate) async fn ready_drafts(&self, project: &str) -> Result<Vec<DraftSummary>> {
+        sqlx::query_scalar(
+            "SELECT data FROM drafts WHERE project_id=? AND applied=0 \
+             AND json_array_length(data, '$.tasks') > 0 ORDER BY rowid DESC",
+        )
+        .bind(project)
+        .fetch_all(&self.db)
+        .await?
+        .into_iter()
+        .map(decode)
+        .collect()
+    }
+
     async fn draft_in(conn: &mut SqliteConnection, id: &str) -> Result<Draft> {
         let (applied, data): (bool, String) =
             sqlx::query_as("SELECT applied,data FROM drafts WHERE id=?")
@@ -81,12 +94,13 @@ impl Core {
     }
 
     async fn ensure_current(
+        &self,
         conn: &mut SqliteConnection,
         project: &Project,
         draft: &Draft,
     ) -> Result<Vec<Record>> {
         ensure!(!draft.applied, "此草稿已应用");
-        let (source, _) = Self::read_source(project, &draft.source)?;
+        let (source, _) = self.read_source(project, &draft.source)?;
         ensure!(source == draft.source, "需求资料已变化，请重新生成草稿");
         let rule = Self::record_in(conn, "rule", &draft.project_id, &draft.rule.id, None).await?;
         ensure!(
@@ -110,7 +124,7 @@ impl Core {
         let mut tx = self.write().await?;
         let mut draft = Self::draft_in(&mut tx, id).await?;
         let project = Self::project_in(&mut tx, &draft.project_id).await?;
-        let records = Self::ensure_current(&mut tx, &project, &draft).await?;
+        let records = self.ensure_current(&mut tx, &project, &draft).await?;
         if let Some(proposed) = proposed {
             ensure!(!proposed.is_empty(), "草稿至少需要一条任务");
             let mut keys = HashMap::new();
@@ -236,9 +250,9 @@ impl Core {
         let mut tx = self.write().await?;
         let draft = Self::draft_in(&mut tx, id).await?;
         let project = Self::project_in(&mut tx, &draft.project_id).await?;
-        Self::ensure_current(&mut tx, &project, &draft).await?;
+        self.ensure_current(&mut tx, &project, &draft).await?;
         ensure!(!draft.tasks.is_empty(), "请预览草稿后应用");
-        let saved = Self::save_batch(&mut tx, &project, draft.tasks).await?;
+        let saved = self.save_batch(&mut tx, &project, draft.tasks).await?;
         sqlx::query("UPDATE drafts SET applied=1 WHERE id=?")
             .bind(id)
             .execute(&mut *tx)

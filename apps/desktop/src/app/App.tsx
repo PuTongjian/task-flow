@@ -141,7 +141,7 @@ export function App() {
       setProjects(next);
       if (deleting.id === projectId) changeProject(next[0]?.id ?? "");
       setDeleting(undefined);
-      setToast("项目已从工作区移除，原目录文件保留。");
+      setToast("项目已从工作区移除，Git 仓库和项目文件已保留。");
     } catch (reason) { setDeleteError(String(reason)); }
     finally { setDeleteBusy(false); }
   }
@@ -242,7 +242,7 @@ export function App() {
         <div className="editor-body">
           {deleteError && <ErrorState message={deleteError} />}
           <p>将 <strong>{deleting.title}</strong> 从工作区移除？</p>
-          <p className="muted">只移除登记记录和本地的任务、运行数据。项目目录与其中的 <code>.task-flow</code> 文件不会被删除，之后可以重新登记。</p>
+          <p className="muted">移除登记记录以及本地的任务、运行记录。Git 仓库和 Task Flow 中的项目文件会保留。重新登记会创建新的项目 ID。</p>
           <code className="project-delete-path">{deleting.root}</code>
         </div>
         <footer className="editor-footer">

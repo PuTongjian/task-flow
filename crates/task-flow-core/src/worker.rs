@@ -2,6 +2,8 @@ use super::*;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+const MANAGED_FILE_PREFIX: &str = "task-flow:";
+
 impl Core {
     pub async fn enqueue(&self, input: RunInput) -> Result<Run> {
         let mut tx = self.write().await?;
@@ -37,7 +39,7 @@ impl Core {
         {
             ensure!(!acceptance.is_empty(), "任务至少需要一条验收项");
             for source in sources {
-                *source = Self::read_source(&project, source)?.0;
+                *source = self.read_source(&project, source)?.0;
             }
             for item in acceptance {
                 if item.command.is_empty()
@@ -73,6 +75,9 @@ impl Core {
             unreachable!()
         };
         let run_id = id("RUN");
+        if !input.fixture {
+            self.snapshot_check_files(&input.project_id, &run_id, &task)?;
+        }
         let skill = if let Some(path) = &input.skill_path {
             Some(codex::snapshot_skill(
                 Path::new(path),
@@ -126,6 +131,41 @@ impl Core {
         Self::event_in(&mut tx, &run.id, "queued", "已排队，输入与 Git 基线已固定").await?;
         tx.commit().await?;
         Ok(run)
+    }
+
+    fn check_files_dir(&self, run_id: &str) -> PathBuf {
+        self.home.join("artifacts").join(run_id).join("check-files")
+    }
+
+    fn snapshot_check_files(&self, project_id: &str, run_id: &str, task: &Record) -> Result<()> {
+        let Details::Task { acceptance, .. } = &task.details else {
+            return Ok(());
+        };
+        let files: HashSet<_> = acceptance
+            .iter()
+            .filter(|item| item.method == Method::Automated)
+            .flat_map(|item| &item.command)
+            .filter_map(|arg| arg.strip_prefix(MANAGED_FILE_PREFIX))
+            .collect();
+        if files.is_empty() {
+            return Ok(());
+        }
+
+        let managed = self.project_directory(project_id)?.join("files");
+        let destination = self.check_files_dir(run_id);
+        let parent = destination.parent().context("无效验收文件快照路径")?;
+        fs::create_dir_all(parent)?;
+        let staged = tempfile::tempdir_in(parent)?;
+        for file in files {
+            let original =
+                path_under(&managed, file).with_context(|| format!("无法读取验收文件 {file}"))?;
+            ensure!(original.is_file(), "验收文件不存在 {file}");
+            let copy = path_under(staged.path(), file)?;
+            fs::create_dir_all(copy.parent().context("无效验收文件路径")?)?;
+            fs::copy(original, copy).with_context(|| format!("无法固定验收文件 {file}"))?;
+        }
+        fs::rename(staged.path(), destination)?;
+        Ok(())
     }
 
     pub(crate) fn repo_path(project: &Project) -> Result<PathBuf> {
@@ -583,7 +623,7 @@ impl Core {
             } else {
                 let mut documents = Vec::new();
                 for source in sources {
-                    let (current, text) = Self::read_source(&project, source)?;
+                    let (current, text) = self.read_source(&project, source)?;
                     ensure!(current.sha256 == source.sha256, "资料 {} 在排队后已改动，请重新排队", source.path);
                     documents.push(json!({"source":source,"text":text}));
                 }
@@ -658,11 +698,30 @@ impl Core {
                     if exists { "exists" } else { "missing" }
                 ),
             )
-        } else if let Some((program, args)) = item.command.split_first() {
+        } else if !item.command.is_empty() {
+            let files = self.check_files_dir(&run.id);
+            let resolve = |arg: &String| -> Result<std::ffi::OsString> {
+                match arg.strip_prefix(MANAGED_FILE_PREFIX) {
+                    Some(file) => {
+                        let path = path_under(&files, file)
+                            .with_context(|| format!("无法读取验收文件快照 {file}"))?;
+                        ensure!(path.is_file(), "验收文件快照不存在 {file}");
+                        Ok(path.into_os_string())
+                    }
+                    None => Ok(arg.into()),
+                }
+            };
+            let resolved = item
+                .command
+                .iter()
+                .map(resolve)
+                .collect::<Result<Vec<_>>>()?;
+            let (program, args) = resolved.split_first().context("验收命令为空")?;
             let mut command = Command::new(program);
             command
                 .args(args)
                 .current_dir(cwd)
+                .env("TASK_FLOW_BASELINE", &run.baseline)
                 .env("TASK_FLOW_EVIDENCE_DIR", output_dir.path())
                 .kill_on_drop(true);
             let result = tokio::select! {
@@ -731,5 +790,102 @@ impl Core {
             summary: output.chars().take(400).collect(),
             evidence,
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn managed_checks_use_enqueue_snapshot_and_candidate_directory() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let core = Core::open(data.path()).await?;
+        let project = core.demo_project().await?;
+        let project_id = &project.record.id;
+        let files = core
+            .project_directory(project_id)?
+            .join("files")
+            .join("checks");
+        fs::create_dir_all(&files)?;
+        fs::write(
+            files.join("scope.sh"),
+            r#"set -eu
+test "$(cat "$1")" = initial
+test "$(git rev-parse HEAD^)" = "$TASK_FLOW_BASELINE"
+test "$(git rev-parse HEAD)" = "$2"
+test -d "$TASK_FLOW_EVIDENCE_DIR"
+printf 'scope passed\n'
+"#,
+        )?;
+        fs::write(files.join("allowed paths.json"), "initial")?;
+
+        let mut task = core
+            .records(project_id)
+            .await?
+            .into_iter()
+            .find(|record| record.details.kind() == "task")
+            .context("缺少测试任务")?;
+        let Details::Task { acceptance, .. } = &mut task.details else {
+            unreachable!();
+        };
+        acceptance[0].command = vec![
+            "sh".into(),
+            "task-flow:checks/scope.sh".into(),
+            "task-flow:checks/allowed paths.json".into(),
+        ];
+        let task = core.save(task).await?;
+        let input = RunInput {
+            project_id: project_id.clone(),
+            task_id: task.id,
+            request_id: Some("managed-check".into()),
+            skill_path: None,
+            fixture: false,
+        };
+        let run = core.enqueue(input.clone()).await?;
+        fs::write(files.join("scope.sh"), "exit 99")?;
+        fs::remove_file(files.join("allowed paths.json"))?;
+        assert_eq!(core.enqueue(input).await?.id, run.id);
+
+        let cwd = Path::new(&project.root);
+        git(
+            cwd,
+            &[
+                "-c",
+                "user.name=Task Flow",
+                "-c",
+                "user.email=task-flow@localhost",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Candidate",
+            ],
+        )
+        .await?;
+        let candidate = git(cwd, &["rev-parse", "HEAD"]).await?;
+        let Details::Task { acceptance, .. } = &run.task.details else {
+            unreachable!();
+        };
+        let mut item = acceptance[0].clone();
+        item.command.push(candidate.clone());
+        let check = core
+            .execute_check(&run, &item, cwd, &candidate, &CancellationToken::new())
+            .await?;
+        assert!(check.passed, "{}", check.summary);
+        assert_eq!(check.command, item.command);
+        assert!(check.summary.contains("scope passed"));
+        let missing = core
+            .enqueue(RunInput {
+                request_id: None,
+                ..run.input
+            })
+            .await;
+        assert!(
+            missing
+                .unwrap_err()
+                .to_string()
+                .contains("allowed paths.json")
+        );
+        Ok(())
     }
 }

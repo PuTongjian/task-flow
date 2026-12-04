@@ -35,6 +35,19 @@ pub enum Operation {
         path: String,
         heading: Option<String>,
     },
+    ProjectFiles {
+        project_id: String,
+    },
+    ProjectFileRead {
+        project_id: String,
+        path: String,
+    },
+    ProjectFileWrite {
+        project_id: String,
+        path: String,
+        text: String,
+        expected_sha256: Option<String>,
+    },
     Workspace {
         project_id: String,
     },
@@ -137,6 +150,25 @@ impl Core {
                 self.delete_project(&project_id).await?;
                 (Value::Null, true)
             }
+            Operation::ProjectFiles { project_id } => {
+                (to_value(self.project_files(&project_id).await?)?, false)
+            }
+            Operation::ProjectFileRead { project_id, path } => (
+                to_value(self.project_file_read(&project_id, &path).await?)?,
+                false,
+            ),
+            Operation::ProjectFileWrite {
+                project_id,
+                path,
+                text,
+                expected_sha256,
+            } => (
+                to_value(
+                    self.project_file_write(&project_id, &path, &text, expected_sha256.as_deref())
+                        .await?,
+                )?,
+                false,
+            ),
             Operation::ProjectDocumentRead {
                 project_id,
                 path,

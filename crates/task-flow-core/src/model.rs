@@ -302,6 +302,14 @@ pub struct Draft {
     pub applied: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DraftSummary {
+    pub id: String,
+    pub source: Source,
+    pub rule: RuleVersion,
+    pub list_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 pub struct ExportError {
     pub path: String,
@@ -312,6 +320,7 @@ pub struct ExportError {
 pub struct Workspace {
     pub project: Project,
     pub records: Vec<Record>,
+    pub drafts: Vec<DraftSummary>,
     pub runs: Vec<Run>,
     pub reviews: Vec<Review>,
     pub export_errors: Vec<ExportError>,
