@@ -1,19 +1,23 @@
 import { useState } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
-  ChevronDown, ChevronRight, Circle, FileText, FolderOpen, GitBranch, ListChecks,
+  ChevronDown, ChevronRight, Circle, Copy, FileText, FolderOpen, GitBranch, ListChecks,
   Pencil, Play, Plus, Search, SquareStack, X,
 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { call, type List, type Run, type Skill, type Task, type Workspace } from "../ipc";
 import { accepted, Empty, ErrorState, Field, PageHeading, short, Status, time } from "./shared";
 
-export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun }: {
+const taskSections = ["目标", "范围", "验收说明"];
+
+export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun, onNotice }: {
   workspace: Workspace; selected: string; onSelect: (id: string) => void; edit: (task: Task | List) => void;
-  add: (list?: string, parent?: string) => void; addList: () => void; onRun: (run: string) => void;
+  add: (list?: string, parent?: string) => void; addList: () => void; onRun: (run: string) => void; onNotice: (message: string) => void;
 }) {
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [copying, setCopying] = useState(false);
   const lists = workspace.records.filter((item) => item.kind === "list").sort((a, b) => a.position - b.position);
   const tasks = workspace.records.filter((item) => item.kind === "task").sort((a, b) => a.position - b.position || a.title.localeCompare(b.title));
   const review = (task: Task) => accepted(task, workspace);
@@ -27,6 +31,47 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
     return next;
   });
   const selectedTask = tasks.find((task) => task.id === selected);
+
+  async function copyPrompt(task: Task, skill: string) {
+    setCopying(true);
+    try {
+      const { project, records } = workspace;
+      const checks = task.acceptance.map((item) => {
+        if (item.method !== "automated") return { ...item, command: [] };
+        if (item.command.length) return item;
+        const feature = records.find((record) => record.id === item.feature_id);
+        return { ...item, command: feature?.kind === "feature" ? feature.check : [] };
+      });
+      const managed = task.sources.some((source) => source.path.startsWith("task-flow:"))
+        || checks.some((item) => item.command.some((arg) => arg.startsWith("task-flow:")));
+      const files = managed ? await call<{ directory: string }>("project_files", { project_id: task.project_id }) : undefined;
+      const context = [
+        `项目：${project.title}`,
+        `项目目录：${project.root}`,
+        project.repo_path !== "." && `Git 仓库相对项目目录的路径：${project.repo_path}`,
+        files && `托管资料目录：${files.directory}。以 task-flow: 开头的路径相对此目录解析。`,
+        skill && `请使用 Skill：${skill}`,
+      ].filter(Boolean).join("\n");
+      const acceptance = checks.map((item) => [
+        `- ${item.id}（${item.method === "automated" ? "自动" : "人工"}）${item.expected}`,
+        item.command.length > 0 && `  检查命令参数：${JSON.stringify(item.command)}`,
+        item.required_evidence.length > 0 && `  所需证据：${item.required_evidence.join("、")}`,
+      ].filter(Boolean).join("\n")).join("\n");
+      const sources = task.sources.map((source) => `- ${source.path}${source.heading ? `（章节：${source.heading}）` : ""}`).join("\n");
+      await writeText([
+        `请在以下项目中完成任务「${task.title}」（${task.id}，版本 ${task.revision}）。先阅读相关需求来源和仓库说明，再按任务范围实施并验证。`,
+        context,
+        ...taskSections.map((label, index) => task.sections[index]?.trim() && `## ${label}\n${task.sections[index]}`),
+        acceptance && `## 验收标准\n${acceptance}`,
+        sources && `## 需求来源（普通相对路径以项目目录为基准）\n${sources}`,
+        "完成后说明改动、验证结果和仍需人工确认的事项。",
+      ].filter(Boolean).join("\n\n"));
+      onNotice("执行提示词已复制，可粘贴给 Agent。");
+    } finally {
+      setCopying(false);
+    }
+  }
+
   function renderNode(task: Task, depth: number): React.ReactNode {
     const children = tasks.filter((row) => row.parent_id === task.id);
     const rows = children.map((row) => renderNode(row, depth + 1)).filter(Boolean);
@@ -86,12 +131,14 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
       </section>}
     </div>
     {selectedTask && <TaskInspector key={selectedTask.id} task={selectedTask} workspace={workspace} close={() => onSelect("")}
-      edit={() => edit(selectedTask)} add={() => add(selectedTask.list_id, selectedTask.id)} onRun={onRun} />}
+      edit={() => edit(selectedTask)} add={() => add(selectedTask.list_id, selectedTask.id)} onRun={onRun}
+      copying={copying} onCopy={(skill) => copyPrompt(selectedTask, skill)} />}
   </div>;
 }
 
-function TaskInspector({ task, workspace, close, edit, add, onRun }: {
+function TaskInspector({ task, workspace, close, edit, add, onRun, copying, onCopy }: {
   task: Task; workspace: Workspace; close: () => void; edit: () => void; add: () => void; onRun: (id: string) => void;
+  copying: boolean; onCopy: (skill: string) => Promise<void>;
 }) {
   const [skill, setSkill] = useState(workspace.project.preferred_skill || "");
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -129,8 +176,13 @@ function TaskInspector({ task, workspace, close, edit, add, onRun }: {
       {error && <ErrorState message={error} />}
       <div className="inspector-title"><div className="detail-kind"><ListChecks size={17} />{list?.title}</div><h2>{task.title}</h2>
         <div className="detail-meta"><code title={task.id}>{short(task.id)}</code><span>版本 {task.revision}</span><Status run={runs.find((run) => run.task.revision === task.revision)} review={approved} /></div></div>
-      <div className="actions"><Button onClick={edit}><Pencil />编辑任务</Button><Button variant="ghost" onClick={add}><Plus />添加子任务</Button></div>
-      {task.sections.map((body, i) => body && <section className="detail-section" key={i}><h3>{["目标", "范围", "验收说明"][i]}</h3><p className="pre-wrap">{body}</p></section>)}
+      <div className="actions"><Button onClick={edit}><Pencil />编辑任务</Button><Button variant="ghost" onClick={add}><Plus />添加子任务</Button>
+        <Button disabled={copying} onClick={async () => {
+          setError("");
+          try { await onCopy(children.length ? "" : skill.trim()); }
+          catch (reason) { setError(`无法复制执行提示词：${String(reason)}`); }
+        }}><Copy />复制执行提示词</Button></div>
+      {task.sections.map((body, i) => body && <section className="detail-section" key={i}><h3>{taskSections[i]}</h3><p className="pre-wrap">{body}</p></section>)}
       <section className="detail-section"><h3>验收标准 <span className="count">{task.acceptance.length}</span></h3>
         {task.acceptance.map((item) => <div className="criterion" key={item.id}><div><span>{item.id}</span><span>{item.method === "automated" ? "自动" : "人工"}</span></div><p>{item.expected}</p></div>)}
         {!task.acceptance.length && <p className="muted">尚未填写</p>}

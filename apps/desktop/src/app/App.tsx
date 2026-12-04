@@ -221,7 +221,7 @@ export function App() {
             feature={(feature) => setEditor(feature || newRecord(current, "feature"))} /> :
           page === "tasks" ? <Tasks key={current.project.id} workspace={current} selected={selectedTask} onSelect={setSelectedTask} edit={setEditor}
             add={(list, parent) => { const task = newRecord(current, "task"); setEditor({ ...task, list_id: list || task.list_id, parent_id: parent || null }); }}
-            addList={() => setEditor(newRecord(current, "list"))} onRun={openRun} /> :
+            addList={() => setEditor(newRecord(current, "list"))} onRun={openRun} onNotice={setToast} /> :
           page === "planning" ? <Planning key={current.project.id} workspace={current} refresh={refresh}
             edit={(rule) => setEditor(rule || newRecord(current, "rule"))} /> :
           <Runs key={page + current.project.id} workspace={current} inbox={page === "inbox"} selected={page === "inbox" ? selectedReview : selectedRun}

@@ -527,7 +527,6 @@ impl Core {
         Ok(())
     }
 
-    // All callers hold the export lock while checking and copying legacy mirrors.
     async fn migrate_documents(&self, id: &str, legacy_root: &Path) -> Result<PathBuf> {
         let root = self.project_directory(id)?;
         fs::create_dir_all(&root)?;
