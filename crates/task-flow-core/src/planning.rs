@@ -81,6 +81,18 @@ impl Core {
         .collect()
     }
 
+    pub(crate) async fn delete_draft(&self, id: &str) -> Result<()> {
+        let result = sqlx::query(
+            "DELETE FROM drafts WHERE id=? AND applied=0 \
+             AND json_array_length(data, '$.tasks') > 0",
+        )
+        .bind(id)
+        .execute(&self.db)
+        .await?;
+        ensure!(result.rows_affected() == 1, "此草稿已不在待确认状态");
+        Ok(())
+    }
+
     async fn draft_in(conn: &mut SqliteConnection, id: &str) -> Result<Draft> {
         let (applied, data): (bool, String) =
             sqlx::query_as("SELECT applied,data FROM drafts WHERE id=?")

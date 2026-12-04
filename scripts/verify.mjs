@@ -91,7 +91,7 @@ try {
   await assert.rejects(tool("plan_apply", { draft_id: expired.draft.id }), /需求资料已变化/);
 
   assert.deepEqual(await tool("docs_lint", { project_id: project.id }), []);
-  const docs = join(gitRoot, ".task-flow", "tasks", task.id + ".md");
+  const docs = join(state, "projects", project.id, ".task-flow", "tasks", task.id + ".md");
   const exported = await readFile(docs, "utf8");
   await writeFile(docs, exported.replace("list_id: " + list.id, "list_id: L-MISSING"));
   const diagnostics = await tool("docs_lint", { project_id: project.id });

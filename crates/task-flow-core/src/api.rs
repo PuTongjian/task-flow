@@ -85,6 +85,9 @@ pub enum Operation {
     PlanApply {
         draft_id: String,
     },
+    PlanDelete {
+        draft_id: String,
+    },
     DocsLint {
         project_id: String,
     },
@@ -237,6 +240,10 @@ impl Core {
             }
             Operation::PlanGenerate(input) => (self.generate(input, stop).await?, false),
             Operation::PlanApply { draft_id } => (to_value(self.apply(&draft_id).await?)?, true),
+            Operation::PlanDelete { draft_id } => {
+                self.delete_draft(&draft_id).await?;
+                (Value::Null, false)
+            }
             Operation::DocsLint { project_id } => {
                 self.flush_exports().await?;
                 (to_value(self.lint(&project_id).await?)?, false)

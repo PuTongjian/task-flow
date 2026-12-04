@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowUpRight, BookOpenCheck, FileText, GitPullRequest, Plus, Puzzle, RefreshCw, WandSparkles } from "lucide-react";
+import { confirm } from "@tauri-apps/plugin-dialog";
+import { ArrowUpRight, BookOpenCheck, FileText, GitPullRequest, Plus, Puzzle, RefreshCw, Trash2, WandSparkles } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { call, type DraftPreview, type Rule, type Skill, type Workspace } from "../ipc";
+import { call, type DraftPreview, type DraftSummary, type Rule, type Skill, type Workspace } from "../ipc";
 import { Empty, ErrorState, Field, PageHeading, short } from "./shared";
 
 export function Planning({ workspace, edit, refresh }: { workspace: Workspace; edit: (rule?: Rule) => void; refresh: () => void }) {
@@ -42,6 +43,24 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
     setPreview(undefined);
     try {
       setPreview(await call<DraftPreview>("plan_preview", { draft_id: id }));
+    } catch (reason) { setError(String(reason)); }
+    finally { setPending(false); }
+  }
+
+  async function deleteDraft(draft: DraftSummary) {
+    setPending(true);
+    try {
+      const { path, heading } = draft.source;
+      const source = heading ? path + " · " + heading : path;
+      if (!await confirm(`删除「${source}」的草稿 ${short(draft.id)}？此操作无法撤销。`, {
+        title: "删除草稿", kind: "warning", okLabel: "删除草稿", cancelLabel: "取消",
+      })) return;
+      setError("");
+      setMessage("");
+      await call("plan_delete", { draft_id: draft.id });
+      setPreview((current) => current?.draft.id === draft.id ? undefined : current);
+      refresh();
+      setMessage("草稿已删除。");
     } catch (reason) { setError(String(reason)); }
     finally { setPending(false); }
   }
@@ -90,7 +109,9 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
             <span>{draftRule?.title ?? draft.rule.id} · 版本 {draft.rule.version}</span>
             {ruleChanged ? <span>规则已变更，请重新生成</span> : <ArrowUpRight />}
           </button>
-          <code title={draft.id}>{short(draft.id)}</code>
+          <div className="actions"><code title={draft.id}>{short(draft.id)}</code>
+            <Button variant="ghost" disabled={pending} onClick={() => void deleteDraft(draft)}><Trash2 />删除草稿</Button>
+          </div>
         </div>;
       })}
     </section>}
@@ -106,7 +127,8 @@ export function Planning({ workspace, edit, refresh }: { workspace: Workspace; e
         </details>;
       })}
       {preview.overlaps.map((overlap) => <ErrorState key={overlap.proposed_id + overlap.existing_id} message={"发现同名任务 " + overlap.title + "（" + short(overlap.existing_id) + "）"} />)}
-      <div className="actions"><Button disabled={pending} onClick={() => setPreview(undefined)}>关闭预览</Button><Button variant="primary" disabled={pending} onClick={async () => {
+      <div className="actions"><Button variant="ghost" disabled={pending} onClick={() => void deleteDraft(preview.draft)}><Trash2 />删除草稿</Button>
+        <Button disabled={pending} onClick={() => setPreview(undefined)}>关闭预览</Button><Button variant="primary" disabled={pending} onClick={async () => {
         setPending(true);
         setError("");
         try {

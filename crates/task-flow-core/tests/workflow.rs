@@ -2,7 +2,7 @@ use task_flow_core::{Core, Operation, model::*};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
-async fn workspace_lists_persisted_drafts_until_applied() -> anyhow::Result<()> {
+async fn workspace_lists_persisted_drafts_until_applied_or_deleted() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let state = dir.path().join("state");
     let desktop = Core::open(&state).await?;
@@ -33,31 +33,31 @@ async fn workspace_lists_persisted_drafts_until_applied() -> anyhow::Result<()> 
         .id
         .clone();
     let cli = Core::open(&state).await?;
-    let (draft, _, _) = cli
-        .prepare(DraftInput {
-            project_id: project_id.clone(),
-            rule_id: rule.id.clone(),
-            list_id: list_id.clone(),
-            source: Source {
-                path: "requirements.md".into(),
-                heading: Some("人工审核".into()),
-                sha256: None,
-            },
-        })
-        .await?;
+    let input = DraftInput {
+        project_id: project_id.clone(),
+        rule_id: rule.id.clone(),
+        list_id: list_id.clone(),
+        source: Source {
+            path: "requirements.md".into(),
+            heading: Some("人工审核".into()),
+            sha256: None,
+        },
+    };
+    let (draft, _, _) = cli.prepare(input.clone()).await?;
     assert!(desktop.workspace(project_id).await?.drafts.is_empty());
     let stop = CancellationToken::new();
+    let proposal = serde_json::json!([{
+        "key": "example",
+        "title": "草稿任务",
+        "goal": "完成示例",
+        "scope": "README.md",
+        "verification": "人工复查",
+        "acceptance": [{"id": "AC-001", "method": "manual", "expected": "可复查"}]
+    }]);
     cli.dispatch(
         serde_json::from_value(serde_json::json!({
             "op": "plan_preview",
-            "args": {"draft_id": &draft.id, "tasks": [{
-                "key": "example",
-                "title": "草稿任务",
-                "goal": "完成示例",
-                "scope": "README.md",
-                "verification": "人工复查",
-                "acceptance": [{"id": "AC-001", "method": "manual", "expected": "可复查"}]
-            }]}
+            "args": {"draft_id": &draft.id, "tasks": &proposal}
         }))?,
         &stop,
     )
@@ -81,6 +81,21 @@ async fn workspace_lists_persisted_drafts_until_applied() -> anyhow::Result<()> 
         )
         .await?;
     assert_eq!(preview["draft"]["tasks"][0]["title"], "草稿任务");
+
+    let (discarded, _, _) = cli.prepare(input).await?;
+    assert!(
+        desktop
+            .dispatch(
+                Operation::PlanDelete {
+                    draft_id: discarded.id.clone(),
+                },
+                &stop,
+            )
+            .await
+            .is_err()
+    );
+    cli.preview(&discarded.id, Some(serde_json::from_value(proposal)?))
+        .await?;
     desktop
         .dispatch(
             Operation::PlanApply {
@@ -89,8 +104,33 @@ async fn workspace_lists_persisted_drafts_until_applied() -> anyhow::Result<()> 
             &stop,
         )
         .await?;
+    assert!(
+        desktop
+            .dispatch(Operation::PlanDelete { draft_id: draft.id }, &stop)
+            .await
+            .is_err()
+    );
     let workspace = desktop.workspace(project_id).await?;
+    assert_eq!(workspace.drafts.len(), 1);
+    assert_eq!(workspace.drafts[0].id, discarded.id);
+    assert!(desktop.preview(&discarded.id, None).await.is_err());
+    desktop
+        .dispatch(
+            serde_json::from_value(serde_json::json!({
+                "op": "plan_delete",
+                "args": {"draft_id": &discarded.id}
+            }))?,
+            &stop,
+        )
+        .await?;
+
+    let reopened = Core::open(&state).await?;
+    let workspace = reopened.workspace(project_id).await?;
     assert!(workspace.drafts.is_empty());
+    assert_eq!(
+        reopened.apply(&discarded.id).await.unwrap_err().to_string(),
+        "规划草稿不存在"
+    );
     assert_eq!(workspace.records.len(), initial_records + 1);
     assert!(workspace.records.iter().any(|row| row.title == "草稿任务"));
     Ok(())
