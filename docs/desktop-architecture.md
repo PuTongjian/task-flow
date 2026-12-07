@@ -9,7 +9,7 @@ Task Flow 以项目为单位组织需求与任务。用户可在桌面端或 Cod
 | 桌面 | Tauri 2 + React + TypeScript + Vite + shadcn/ui + Tailwind CSS v4 | 项目工作区、任务树、规则编辑、执行记录、审核收件箱 |
 | 应用核心 | Rust + Tokio + Serde | 项目、拆分规则、任务树、运行状态、验证与审核的业务规则 |
 | 持久化 | SQLite + SQLx，结构化 Markdown | SQLite 保存应用写入和运行状态。项目目录保存可阅读、可提交、可导入的 Markdown |
-| Agent | Codex App Server、本地 Git 和 worktree | 会话、选用 Skill、执行事件、运行快照和代码差异 |
+| Agent | Codex App Server、本地 Git 和工作区快照 | 会话、选用 Skill、执行事件、运行快照和代码差异 |
 | 外部入口 | Rust CLI 用 clap，MCP 用官方 Rust SDK `rmcp` 的 stdio transport | 同一可执行文件提供命令和 MCP 服务，Codex Plugin 负责安装入口与流程 Skill |
 | 文档 | YAML frontmatter + CommonMark，Rust 文档 lint | 解析类型化字段和 Markdown 节点，检查跨文件引用与业务约束 |
 | Monorepo | pnpm workspace + Cargo workspace | pnpm 管桌面前端和仓库脚本，Cargo 管桌面 Rust、共享核心和 CLI |
@@ -98,8 +98,8 @@ task-flow/
 
 设计采用 pstack 的做法，在执行前声明可检查的完成条件，再用真实入口验证交付。中文文章强调将反复出现的错误沉淀为 lint、测试和可复用验证，并让审核优先看证据。这里把每条验收标准关联到检查和证据，用户仍可展开完整 diff。 [pstack Verify and Ship](https://github.com/cursor/plugins/blob/main/pstack/docs/guide/06-verify-and-ship.md) · [《所有代码都是 Slop》演讲](https://www.youtube.com/watch?v=O_zcc6Xl12g)
 
-1. **排队**时为本次尝试创建独立 `run_id`。保存任务版本、需求版本、规则版本、选中的 Skill 版本、验收标准和 Git 基线。独立 Skill 保留目录快照，Plugin 提供的 Skill 记录插件版本和入口。重新执行创建新 Run，保留以前的结果与审核。
-2. **执行**时从基线创建 worktree。Codex 返回成功后，Worker 将交付内容固化为本地候选 Git 提交，包括要交付的新文件，并保留本地引用。后续检查从该提交开始，审核展示基线到候选的 diff。若处理审核意见时改了代码，需要对新候选重跑验证。
+1. **排队**时为本次尝试创建独立 `run_id`。保存任务版本、需求版本、规则版本、选中的 Skill 版本及验收标准。独立 Skill 保留目录快照，Plugin 提供的 Skill 记录插件版本和入口。重新执行创建新 Run，保留以前的结果与审核。
+2. **执行**时记录项目当前分支、HEAD 和工作区，直接在项目目录修改。Worker 用 Git 树保存修改前后的工作区快照，包含未忽略的新文件。改动留在原工作区。验收在同一目录运行，并检查文件及分支仍与候选匹配。审核展示两个快照之间的 diff。若处理审核意见时改了代码，需要对新候选重跑验证。
 3. **验证**时在候选上运行项目声明的检查，并把结果映射到验收项。CLI 任务保存命令、退出码和输出，界面任务保存用户路径、截图或录像，回归修复可保存修复前后的同一检查。检查由 Worker 采集结果和产物，Agent 解释保留在运行摘要中。项目可指定独立验证会话，其结果记录验证者和候选版本。无法执行的检查记录为未验证。
 4. **审核**收件箱显示可以审核的运行，以及需要人工介入的失败或缺证运行。必需自动检查通过、证据齐全时可进入待通过队列。人工验收项由审核者在页面逐项确认。退回记录原因，重新执行后提交新的 Run。
 5. **通过**时 Rust 校验审核针对的任务版本、候选版本和证据仍然一致。记录审核者、时间、意见、Run 和候选标识。任务版本由此获得已验收结论。后续重跑有自己的结果，用户可看到哪次交付被接受。改动任务验收条件会产生新版本，历史结论仍可追溯。Git 合入是用户之后的 Git 操作。
@@ -131,7 +131,7 @@ task-flow/
 
 本地 CLI 提供等价的项目、规划、任务、运行和文档命令，可输出 JSON。Codex 可以直接注册 `task-flow mcp`，或安装包含 MCP 声明和流程 Skill 的 Codex Plugin。MCP 启动命令使用已安装的 Task Flow CLI，安装时确认 Codex 的启动环境能找到它，手动注册也支持绝对路径。用户当前 Codex 登录与安装配置仍由 Codex 持有。 [Codex MCP 配置](https://learn.chatgpt.com/docs/extend/mcp) · [Codex Plugin 打包](https://developers.openai.com/plugins/build/plugins)
 
-MCP 请求落入 SQLite 的持久队列后立即返回 Run ID。调用方可带请求 ID 重试同一次入队。有意重跑使用新的请求 ID。关闭窗口时托盘继续处理。主动退出桌面应用会停止领取任务并结束在途运行。MCP 和 CLI 仍可读取、维护资料和排队，等桌面应用再次启动后领取。桌面和 CLI 从同一本机应用数据目录打开 SQLite，数据库通过事务约束同一个 Git 仓库的活动 Run。进程崩溃时保留 worktree，核对后记录中断。同一数据库由一个桌面 Worker 消费，桌面内部执行会话仅接受当前 Run 的任务上下文。审核通过入口在桌面端。
+MCP 请求落入 SQLite 的持久队列后立即返回 Run ID。调用方可带请求 ID 重试同一次入队。有意重跑使用新的请求 ID。关闭窗口时托盘继续处理。主动退出桌面应用会停止领取任务并结束在途运行。MCP 和 CLI 仍可读取、维护资料和排队，等桌面应用再次启动后领取。桌面和 CLI 从同一本机应用数据目录打开 SQLite，数据库通过事务约束同一个 Git 仓库的活动 Run。进程崩溃时保留工作区内的改动，恢复时记录中断。同一数据库由一个桌面 Worker 消费，桌面内部执行会话仅接受当前 Run 的任务上下文。审核通过入口在桌面端。
 
 ## SQLite 和项目 Markdown
 

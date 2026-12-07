@@ -124,7 +124,7 @@ enum RunAction {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// 开始由当前 Agent 执行的任务，并返回独立工作树。
+    /// 开始由当前 Agent 执行的任务，并返回当前分支的项目目录。
     Start {
         #[arg(long)]
         project: String,
@@ -136,7 +136,7 @@ enum RunAction {
         #[arg(long)]
         skill: Option<String>,
     },
-    /// 提交外部工作树的本地 HEAD，等待 Task Flow 运行验收检查。
+    /// 记录当前分支的工作区快照，等待 Task Flow 运行验收检查。
     Submit {
         run_id: String,
         #[arg(long)]

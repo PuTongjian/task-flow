@@ -134,16 +134,24 @@ pub(crate) fn snapshot_skill(path: &Path, target: &Path) -> Result<Skill> {
     Ok(skill)
 }
 
-fn install_snapshot(home: &Path, cwd: &Path, key: &str, skill: &Skill) -> Result<PathBuf> {
+fn install_snapshot(
+    home: &Path,
+    cwd: &Path,
+    key: &str,
+    skill: &Skill,
+) -> Result<tempfile::TempDir> {
     let dir = home.join("artifacts").join(key).join("skill");
     ensure!(
         read_skill(&dir.join("SKILL.md"))?.sha256 == skill.sha256,
         "Skill 快照摘要不匹配"
     );
-    let dest = path_under(cwd, &format!(".agents/skills/task-flow-run-{key}"))?;
-    ensure!(!dest.exists(), "执行目录已存在同名 Skill");
-    copy_skill(&dir, &dest)?;
-    Ok(dest.join("SKILL.md"))
+    let skills = path_under(cwd, ".agents/skills")?;
+    fs::create_dir_all(&skills)?;
+    let installed = tempfile::Builder::new()
+        .prefix(&format!("task-flow-run-{key}-"))
+        .tempdir_in(skills)?;
+    copy_skill(&dir, installed.path())?;
+    Ok(installed)
 }
 
 struct Session {
@@ -331,17 +339,18 @@ pub(crate) async fn execute(
     prompt: &str,
     stop: &CancellationToken,
 ) -> Result<String> {
-    let skill = run
+    let installed = run
         .skill
         .as_ref()
-        .map(|skill| install_snapshot(&core.home, cwd, &run.id, skill).map(|path| (skill, path)))
+        .map(|skill| install_snapshot(&core.home, cwd, &run.id, skill))
         .transpose()?;
+    let entry = installed.as_ref().map(|dir| dir.path().join("SKILL.md"));
     let mut app = Session::start(cwd, true).await?;
     let result = app
         .turn(
             cwd,
             prompt,
-            skill.as_ref().map(|(skill, path)| (*skill, path.as_path())),
+            run.skill.as_ref().zip(entry.as_deref()),
             None,
             stop,
             Some((core, &run.id)),
@@ -361,9 +370,10 @@ pub(crate) async fn plan(
     schema: Value,
     stop: &CancellationToken,
 ) -> Result<String> {
-    let entry = skill
+    let installed = skill
         .map(|skill| install_snapshot(&core.home, cwd, key, skill))
         .transpose()?;
+    let entry = installed.as_ref().map(|dir| dir.path().join("SKILL.md"));
     Session::start(cwd, true)
         .await?
         .turn(
@@ -392,7 +402,8 @@ pub(crate) async fn verify(
         summary: String,
     }
 
-    let entry = install_snapshot(&core.home, cwd, key, skill)?;
+    let installed = install_snapshot(&core.home, cwd, key, skill)?;
+    let entry = installed.path().join("SKILL.md");
     let schema = json!({"type":"object","additionalProperties":false,"required":["passed","summary"],
         "properties":{"passed":{"type":"boolean"},"summary":{"type":"string"}}});
     let (session, reply) = Session::start(cwd, true)

@@ -19,14 +19,19 @@ impl Core {
             "外部运行需要请求 ID"
         );
         let run = self.create_run(input, Some(task_revision)).await?;
-        let worktree = self.external_worktree(&run);
         let skill_file = run.skill.as_ref().map(|_| {
             self.home
                 .join("artifacts")
                 .join(&run.id)
                 .join("skill/SKILL.md")
         });
-        Ok(json!({"run":run,"worktree":worktree,"skill_file":skill_file}))
+        if run.workspace.is_none() {
+            return Ok(
+                json!({"worktree": self.external_worktree(&run), "run":run, "skill_file":skill_file}),
+            );
+        }
+        let working_directory = Self::run_root(&self.project(&run.project_id).await?, &run)?;
+        Ok(json!({"run":run,"working_directory":working_directory,"skill_file":skill_file}))
     }
 
     async fn create_run(&self, input: RunInput, task_revision: Option<i64>) -> Result<Run> {
@@ -97,7 +102,7 @@ impl Core {
         )
         .await?;
         if external {
-            let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE repo=? AND phase IN ('executing','verifying'))")
+            let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE repo=? AND (phase IN ('executing','verifying') OR (phase='queued' AND json_extract(data,'$.external')=1)))")
                 .bind(&repo).fetch_one(&mut *tx).await?;
             ensure!(!active, "仓库已有执行中或验证中的 Run");
         }
@@ -143,7 +148,7 @@ impl Core {
                 })
             })
             .transpose()?;
-        let run = Run {
+        let mut run = Run {
             id: run_id,
             project_id: input.project_id.clone(),
             revision: 1,
@@ -151,6 +156,7 @@ impl Core {
             baseline,
             repo_path: Some(repo_path.clone()),
             candidate: None,
+            workspace: None,
             skill,
             session: None,
             phase: if external {
@@ -165,19 +171,19 @@ impl Core {
             verification,
             input,
         };
+        if external {
+            Self::start_workspace(&root, &mut run).await?;
+        }
         sqlx::query("INSERT INTO runs (id,project_id,repo,task_id,request_id,phase,created_at,data) VALUES (?,?,?,?,?,?,?,?)")
             .bind(&run.id).bind(&run.project_id).bind(repo).bind(&run.task.id).bind(&run.input.request_id)
             .bind(run.phase.as_str()).bind(&run.created_at).bind(encode(&run)?).execute(&mut *tx).await?;
         Self::save_run(&mut tx, &run).await?;
         let message = if external {
-            "已创建独立 Git worktree，等待 Agent 交付"
+            "已记录当前分支的工作区，等待 Agent 交付"
         } else {
-            "已排队，输入与 Git 基线已固定"
+            "已排队，任务输入已固定"
         };
         Self::event_in(&mut tx, &run.id, run.phase.as_str(), message).await?;
-        if external {
-            Self::add_worktree(&root, &self.external_worktree(&run), &run.baseline).await?;
-        }
         tx.commit().await?;
         Ok(run)
     }
@@ -188,11 +194,97 @@ impl Core {
             .join(format!("{}-agent", run.id))
     }
 
-    async fn add_worktree(root: &Path, worktree: &Path, revision: &str) -> Result<()> {
-        fs::create_dir_all(worktree.parent().context("工作目录无效")?)?;
-        let path = worktree.to_str().context("无效工作目录")?;
-        git(root, &["worktree", "add", "--detach", path, revision]).await?;
+    async fn start_workspace(root: &Path, run: &mut Run) -> Result<()> {
+        let branch = git(root, &["symbolic-ref", "HEAD"])
+            .await
+            .context("请先在项目目录检出一个分支")?;
+        run.baseline = git(root, &["rev-parse", "--verify", "HEAD"]).await?;
+        run.workspace = Some(RunWorkspace {
+            branch,
+            index_sha256: Self::index_digest(root).await?,
+            baseline_tree: Self::workspace_tree(root).await?,
+        });
+        Self::ensure_workspace(root, run).await
+    }
+
+    async fn index_digest(root: &Path) -> Result<String> {
+        let args = ["ls-files", "--stage", "-z"];
+        let bytes = git_stdout(&args, git_command(root, &args).output().await?)?;
+        Ok(hash(&bytes))
+    }
+
+    async fn workspace_tree(root: &Path) -> Result<String> {
+        let temp = tempfile::tempdir()?;
+        let index = temp.path().join("index");
+        let source = git(
+            root,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )
+        .await?;
+        if Path::new(&source).is_file() {
+            fs::copy(source, &index)?;
+        }
+        // Only the temporary index records working files, including untracked files.
+        let add = [
+            "add",
+            "-A",
+            "--",
+            ".",
+            ":(exclude).task-flow",
+            ":(exclude).agents/skills/task-flow-run-*",
+        ];
+        git_stdout(
+            &add,
+            git_command(root, &add)
+                .env("GIT_INDEX_FILE", &index)
+                .output()
+                .await?,
+        )?;
+        let write = ["write-tree"];
+        let tree = git_stdout(
+            &write,
+            git_command(root, &write)
+                .env("GIT_INDEX_FILE", &index)
+                .output()
+                .await?,
+        )?;
+        Ok(String::from_utf8(tree)?.trim_end().into())
+    }
+
+    async fn ensure_workspace(root: &Path, run: &Run) -> Result<()> {
+        let workspace = run.workspace.as_ref().context("运行缺少工作区记录")?;
+        ensure!(
+            git(root, &["symbolic-ref", "-q", "HEAD"])
+                .await
+                .ok()
+                .as_ref()
+                == Some(&workspace.branch)
+                && git(root, &["rev-parse", "--verify", "HEAD"]).await? == run.baseline,
+            "当前分支或 HEAD 已变化，请回到运行开始时的分支和提交"
+        );
+        ensure!(
+            Self::index_digest(root).await? == workspace.index_sha256,
+            "Git 暂存区在运行期间发生变化"
+        );
         Ok(())
+    }
+
+    async fn capture_candidate(root: &Path, run: &Run) -> Result<String> {
+        Self::ensure_workspace(root, run).await?;
+        let candidate = Self::workspace_tree(root).await?;
+        Self::ensure_workspace(root, run).await?;
+        let workspace = run.workspace.as_ref().context("运行缺少工作区记录")?;
+        git(
+            root,
+            &[
+                "update-ref",
+                &run.baseline_tree_ref(),
+                &workspace.baseline_tree,
+            ],
+        )
+        .await?;
+        git(root, &["update-ref", &run.candidate_ref(), &candidate]).await?;
+        Ok(candidate)
     }
 
     pub(crate) async fn submit_external(&self, id: &str, summary: &str) -> Result<Run> {
@@ -206,44 +298,44 @@ impl Core {
         ensure!(run.phase == Phase::Executing, "外部 Run 当前无法提交");
         let project = Self::project_in(&mut tx, &run.project_id).await?;
         let root = Self::run_root(&project, &run)?;
-        let worktree = self.external_worktree(&run);
-        let worktree_root = git(&worktree, &["rev-parse", "--show-toplevel"]).await?;
+        let candidate = if run.workspace.is_some() {
+            Self::capture_candidate(&root, &run).await?
+        } else {
+            Self::legacy_candidate(&root, &self.external_worktree(&run), &run).await?
+        };
+        run.candidate = Some(candidate);
+        run.summary = summary.into();
+        run.phase = Phase::Queued;
+        run.revision += 1;
+        Self::save_run(&mut tx, &run).await?;
+        Self::event_in(&mut tx, id, "queued", "Agent 已交付变更，等待验收检查").await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    async fn legacy_candidate(root: &Path, worktree: &Path, run: &Run) -> Result<String> {
+        let worktree_root = git(worktree, &["rev-parse", "--show-toplevel"]).await?;
         ensure!(
             Path::new(&worktree_root).canonicalize()? == worktree.canonicalize()?,
             "外部 Run 工作树已变化"
         );
         ensure!(
             git(
-                &worktree,
+                worktree,
                 &["status", "--porcelain", "--untracked-files=normal"]
             )
             .await?
             .is_empty(),
             "请在外部工作树中提交本次交付后重试"
         );
-        let candidate = git(&worktree, &["rev-parse", "HEAD"]).await?;
+        let candidate = git(worktree, &["rev-parse", "HEAD"]).await?;
         git(
-            &root,
+            root,
             &["merge-base", "--is-ancestor", &run.baseline, &candidate],
         )
         .await?;
-        git(
-            &root,
-            &[
-                "update-ref",
-                &format!("refs/task-flow/runs/{}", run.id),
-                &candidate,
-            ],
-        )
-        .await?;
-        run.candidate = Some(candidate);
-        run.summary = summary.into();
-        run.phase = Phase::Queued;
-        run.revision += 1;
-        Self::save_run(&mut tx, &run).await?;
-        Self::event_in(&mut tx, id, "queued", "Agent 已提交候选，等待验收检查").await?;
-        tx.commit().await?;
-        Ok(run)
+        git(root, &["update-ref", &run.candidate_ref(), &candidate]).await?;
+        Ok(candidate)
     }
 
     pub(crate) async fn fail_external(&self, id: &str, summary: &str) -> Result<Run> {
@@ -312,7 +404,7 @@ impl Core {
         path_under(Path::new(&project.root), repo_path)
     }
 
-    fn run_root(project: &Project, run: &Run) -> Result<PathBuf> {
+    pub(crate) fn run_root(project: &Project, run: &Run) -> Result<PathBuf> {
         match &run.repo_path {
             Some(repo) => path_under(Path::new(&project.root), repo),
             None => Self::repo_path(project),
@@ -363,7 +455,9 @@ impl Core {
                     "diff",
                     "--no-ext-diff",
                     "--no-textconv",
-                    &run.baseline,
+                    run.workspace
+                        .as_ref()
+                        .map_or(&run.baseline, |workspace| &workspace.baseline_tree),
                     candidate,
                     "--",
                 ],
@@ -409,7 +503,7 @@ impl Core {
         let mut errors = Vec::new();
         let Some(candidate) = &run.candidate else {
             if run.phase == Phase::AwaitingReview {
-                errors.push("缺少候选提交".into());
+                errors.push("缺少候选".into());
             }
             return errors;
         };
@@ -508,21 +602,7 @@ impl Core {
                 ensure!(errors.is_empty(), "{}", errors.join("；"));
                 let project = Self::project_in(&mut tx, &run.project_id).await?;
                 let root = Self::run_root(&project, &run)?;
-                let candidate = run.candidate.as_deref().context("缺少候选提交")?;
-                ensure!(
-                    git(
-                        &root,
-                        &["rev-parse", &format!("refs/task-flow/runs/{}", run.id)]
-                    )
-                    .await?
-                        == candidate,
-                    "候选引用已变化"
-                );
-                git(
-                    &root,
-                    &["merge-base", "--is-ancestor", &run.baseline, candidate],
-                )
-                .await?;
+                Self::validate_candidate_refs(&root, &run).await?;
             }
             Decision::ChangesRequested => nonempty(&input.note, "退回原因")?,
         }
@@ -553,6 +633,33 @@ impl Core {
         .await?;
         tx.commit().await?;
         Ok(review)
+    }
+
+    pub(crate) async fn validate_candidate_refs(root: &Path, run: &Run) -> Result<()> {
+        let candidate = run.candidate.as_deref().context("缺少候选")?;
+        ensure!(
+            git(root, &["rev-parse", "--verify", &run.candidate_ref()]).await? == candidate,
+            "候选引用已变化"
+        );
+        if let Some(workspace) = &run.workspace {
+            ensure!(
+                git(root, &["rev-parse", "--verify", &run.baseline_tree_ref()]).await?
+                    == workspace.baseline_tree,
+                "工作区基线引用已变化"
+            );
+            ensure!(
+                git(root, &["cat-file", "-t", candidate]).await? == "tree"
+                    && git(root, &["cat-file", "-t", &workspace.baseline_tree]).await? == "tree",
+                "工作区快照无效"
+            );
+        } else {
+            git(
+                root,
+                &["merge-base", "--is-ancestor", &run.baseline, candidate],
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     pub async fn cancel(&self, id: &str) -> Result<Run> {
@@ -680,8 +787,18 @@ impl Core {
         if stop.is_cancelled() {
             return Ok(false);
         }
-        let next: Option<String> = sqlx::query_scalar("SELECT data FROM runs q WHERE q.phase='queued' AND NOT EXISTS (SELECT 1 FROM runs a WHERE a.repo=q.repo AND a.phase IN ('executing','verifying')) ORDER BY q.created_at,q.id LIMIT 1")
-            .fetch_optional(&mut *tx).await?;
+        let next: Option<String> = sqlx::query_scalar(
+            "SELECT q.data FROM runs q WHERE q.phase='queued' AND NOT EXISTS (
+                SELECT 1 FROM runs a WHERE a.repo=q.repo AND (
+                    a.phase IN ('executing','verifying') OR (
+                        a.phase='queued' AND json_extract(a.data,'$.external')=1
+                        AND COALESCE(json_extract(q.data,'$.external'),0)=0
+                    )
+                )
+            ) ORDER BY q.created_at,q.id LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some(data) = next else { return Ok(false) };
         let mut run: Run = decode(data)?;
         run.phase = if run.external {
@@ -695,7 +812,11 @@ impl Core {
             &mut tx,
             &run.id,
             run.phase.as_str(),
-            "正在创建独立 Git worktree",
+            if run.external {
+                "开始执行验收检查"
+            } else {
+                "正在读取当前分支的工作区"
+            },
         )
         .await?;
         tx.commit().await?;
@@ -753,14 +874,6 @@ impl Core {
     async fn execute(&self, run: &mut Run, stop: &CancellationToken) -> Result<()> {
         let project = self.project(&run.project_id).await?;
         let root = Self::run_root(&project, run)?;
-        let worktree = self.home.join("worktrees").join(&run.id);
-        let checkout = if run.external {
-            run.candidate.as_deref().context("外部运行缺少候选提交")?
-        } else {
-            &run.baseline
-        };
-        Self::add_worktree(&root, &worktree, checkout).await?;
-        let path = worktree.to_str().context("无效工作目录")?;
         let details = run.task.clone();
         let Details::Task {
             acceptance,
@@ -770,71 +883,108 @@ impl Core {
         else {
             bail!("运行缺少任务定义")
         };
-        let execution = async {
-            if !run.external {
-                if run.input.fixture {
-                    fs::write(worktree.join("task-flow-delivery.txt"), format!("{}\n{}\n", run.task.title, run.id))?;
-                    run.summary = "固定结果适配器已生成候选交付。".into();
-                } else {
-                    let mut documents = Vec::new();
-                    for source in sources {
-                        let (current, text) = self.read_source(&project, source)?;
-                        ensure!(current.sha256 == source.sha256, "资料 {} 在排队后已改动，请重新排队", source.path);
-                        documents.push(json!({"source":source,"text":text}));
-                    }
-                    let prompt = format!("在当前独立工作树交付以下项目任务。只处理这个任务范围。保持待交付变更在本地，不要推送或合入。完成时用简短摘要说明实现。\n任务：{}\n资料：{}", encode(&run.task)?, encode(&documents)?);
-                    run.summary = codex::execute(self, run, &worktree, &prompt, stop).await?;
+
+        if !run.external {
+            Self::start_workspace(&root, run).await?;
+            self.update_run(run, Phase::Executing, "已记录当前分支的工作区")
+                .await?;
+            ensure!(!stop.is_cancelled(), "运行已停止");
+            if run.input.fixture {
+                fs::write(
+                    root.join("task-flow-delivery.txt"),
+                    format!("{}\n{}\n", run.task.title, run.id),
+                )?;
+                run.summary = "固定结果适配器已生成候选交付。".into();
+            } else {
+                let mut documents = Vec::new();
+                for source in sources {
+                    let (current, text) = self.read_source(&project, source)?;
+                    ensure!(
+                        current.sha256 == source.sha256,
+                        "资料 {} 在排队后已改动，请重新排队",
+                        source.path
+                    );
+                    documents.push(json!({"source":source,"text":text}));
                 }
-                ensure!(!stop.is_cancelled(), "运行已停止");
-                if run.skill.is_some() { self.event(&run.id, "skill", "已向 Codex 传入固定的 Skill 路径").await?; }
-                git(&worktree, &["add", "-A", "--", ".", ":(exclude).task-flow", ":(exclude).task-flow/**", ":(exclude).agents/skills/task-flow-run-*", ":(exclude).agents/skills/task-flow-run-*/**"]).await?;
-                git(&worktree, &["-c", "user.name=Task Flow", "-c", "user.email=task-flow@localhost", "-c", "core.hooksPath=/dev/null",
-                    "commit", "--allow-empty", "-m", &format!("Task Flow candidate {}", run.id)]).await?;
-                let candidate = git(&worktree, &["rev-parse", "HEAD"]).await?;
-                git(&root, &["update-ref", &format!("refs/task-flow/runs/{}", run.id), &candidate]).await?;
-                run.candidate = Some(candidate);
-                self.update_run(run, Phase::Verifying, "候选提交已固定，开始执行验收检查").await?;
+                let prompt = format!(
+                    "在当前项目目录和已检出的分支上交付以下任务。只修改本任务所需的文件，保留现有改动。把改动留在工作区，禁止切换分支、创建 worktree、暂存、提交或推送。完成时给出简短摘要。\n任务：{}\n资料：{}",
+                    encode(&run.task)?,
+                    encode(&documents)?
+                );
+                run.summary = codex::execute(self, run, &root, &prompt, stop).await?;
             }
             ensure!(!stop.is_cancelled(), "运行已停止");
-            let candidate = run.candidate.clone().context("运行缺少候选提交")?;
-            for item in acceptance.iter().filter(|item| item.method == Method::Automated) {
-                ensure!(!stop.is_cancelled(), "运行已停止");
-                git(&worktree, &["reset", "--hard", &candidate]).await?;
-                git(&worktree, &["clean", "-ffdx"]).await?;
-                let check = self.execute_check(run, item, &worktree, &candidate, stop).await?;
-                let message = format!("{} {}", item.id, if check.passed { "通过" } else { "未通过" });
-                run.checks.push(check);
-                self.update_run(run, Phase::Verifying, &message).await?;
-            }
-            if let Some(verification) = &mut run.verification {
-                ensure!(!stop.is_cancelled(), "运行已停止");
-                git(&worktree, &["reset", "--hard", &candidate]).await?;
-                git(&worktree, &["clean", "-ffdx"]).await?;
-                let prompt = format!("在当前工作树独立核对候选 {candidate} 的验收条件。通过只读检查收集依据，返回结论及摘要。任务：{}", encode(&run.task)?);
-                verification.candidate = Some(candidate);
-                let key = format!("{}-verification", run.id);
-                match codex::verify(self, &key, &worktree, &prompt, &verification.skill, stop).await {
-                    Ok((session, passed, summary)) => {
-                        verification.session = Some(session);
-                        verification.passed = Some(passed);
-                        verification.summary = summary;
-                    }
-                    Err(error) => verification.summary = format!("独立验证无法完成：{error:#}"),
-                }
-                self.update_run(run, Phase::Verifying, "已记录独立验证结果").await?;
-            }
-            Ok::<_, anyhow::Error>(())
-        }.await;
-        if execution.is_ok() && !stop.is_cancelled() {
-            if let Err(error) = git(&root, &["worktree", "remove", "--force", path]).await {
-                self.event(&run.id, "worktree", &format!("工作目录已保留：{error}"))
-                    .await?;
-            }
-        } else {
-            self.event(&run.id, "worktree", &format!("工作目录已保留：{path}"))
+            run.candidate = Some(Self::capture_candidate(&root, run).await?);
+            self.update_run(run, Phase::Verifying, "已记录候选差异，开始执行验收检查")
                 .await?;
         }
-        execution
+
+        let candidate = run.candidate.clone().context("运行缺少候选")?;
+        let cwd = if run.workspace.is_some() {
+            root
+        } else {
+            self.external_worktree(run)
+        };
+        Self::ensure_candidate_workspace(&cwd, run, &candidate).await?;
+        for item in acceptance
+            .iter()
+            .filter(|item| item.method == Method::Automated)
+        {
+            ensure!(!stop.is_cancelled(), "运行已停止");
+            let check = self
+                .execute_check(run, item, &cwd, &candidate, stop)
+                .await?;
+            Self::ensure_candidate_workspace(&cwd, run, &candidate).await?;
+            let message = format!(
+                "{} {}",
+                item.id,
+                if check.passed { "通过" } else { "未通过" }
+            );
+            run.checks.push(check);
+            self.update_run(run, Phase::Verifying, &message).await?;
+        }
+        if let Some(verification) = &mut run.verification {
+            ensure!(!stop.is_cancelled(), "运行已停止");
+            let prompt = format!(
+                "在当前项目目录独立核对候选 {candidate} 的验收条件。通过只读检查收集依据，返回结论及摘要。任务：{}",
+                encode(&run.task)?
+            );
+            let key = format!("{}-verification", run.id);
+            let result = codex::verify(self, &key, &cwd, &prompt, &verification.skill, stop).await;
+            verification.candidate = Some(candidate.clone());
+            match result {
+                Ok((session, passed, summary)) => {
+                    verification.session = Some(session);
+                    verification.passed = Some(passed);
+                    verification.summary = summary;
+                }
+                Err(error) => verification.summary = format!("独立验证无法完成：{error:#}"),
+            }
+            Self::ensure_candidate_workspace(&cwd, run, &candidate).await?;
+            self.update_run(run, Phase::Verifying, "已记录独立验证结果")
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_candidate_workspace(cwd: &Path, run: &Run, candidate: &str) -> Result<()> {
+        if run.workspace.is_some() {
+            Self::ensure_workspace(cwd, run).await?;
+            ensure!(
+                Self::workspace_tree(cwd).await? == candidate,
+                "工作区已偏离交付时的快照，无法将验收结果归属到该候选"
+            );
+            Self::ensure_workspace(cwd, run).await?;
+        } else {
+            ensure!(
+                git(cwd, &["rev-parse", "HEAD"]).await? == candidate
+                    && git(cwd, &["status", "--porcelain", "--untracked-files=normal"])
+                        .await?
+                        .is_empty(),
+                "旧版运行的候选工作树已变化"
+            );
+        }
+        Ok(())
     }
 
     async fn execute_check(
@@ -881,6 +1031,11 @@ impl Core {
                 .env("TASK_FLOW_BASELINE", &run.baseline)
                 .env("TASK_FLOW_EVIDENCE_DIR", output_dir.path())
                 .kill_on_drop(true);
+            if let Some(workspace) = &run.workspace {
+                command
+                    .env("TASK_FLOW_BASELINE_TREE", &workspace.baseline_tree)
+                    .env("TASK_FLOW_CANDIDATE_TREE", candidate);
+            }
             let result = tokio::select! {
                 _ = stop.cancelled() => bail!("运行已停止"),
                 result = tokio::time::timeout(Duration::from_secs(600), command.output()) => result,

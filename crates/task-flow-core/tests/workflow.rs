@@ -2,7 +2,7 @@ use task_flow_core::{Core, Operation, model::*};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
-async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> anyhow::Result<()> {
+async fn external_agent_submits_unstaged_changes_from_the_active_branch() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let state = dir.path().join("state with spaces");
     let core = Core::open(&state).await?;
@@ -17,7 +17,16 @@ async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> 
     let Details::Task { acceptance, .. } = &mut task.details else {
         unreachable!()
     };
-    acceptance.retain(|item| item.method == Method::Manual);
+    let check = acceptance
+        .iter_mut()
+        .find(|item| item.method == Method::Automated)
+        .unwrap();
+    check.command = vec![
+        "git".into(),
+        "symbolic-ref".into(),
+        "--short".into(),
+        "HEAD".into(),
+    ];
     let task = core.save(task).await?;
     let start = |revision, request: &str| Operation::RunStart {
         input: RunInput {
@@ -29,6 +38,25 @@ async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> 
         },
         task_revision: revision,
     };
+    let root = std::path::Path::new(&project.root);
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let baseline = git(&["rev-parse", "HEAD"])?;
+    let worktrees = git(&["worktree", "list", "--porcelain"])?;
+    std::fs::write(root.join("already-staged.txt"), "existing staged change\n")?;
+    git(&["add", "already-staged.txt"])?;
+    std::fs::write(root.join("already-here.txt"), "existing untracked change\n")?;
+    let index = git(&["ls-files", "--stage"])?;
     let stop = CancellationToken::new();
     assert!(
         core.dispatch(start(task.revision - 1, "old"), &stop)
@@ -41,7 +69,12 @@ async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> 
         started
     );
     let id = started["run"]["id"].as_str().unwrap();
-    let worktree = std::path::Path::new(started["worktree"].as_str().unwrap());
+    assert_eq!(
+        std::path::Path::new(started["working_directory"].as_str().unwrap()).canonicalize()?,
+        root.canonicalize()?
+    );
+    assert!(started.get("worktree").is_none());
+    assert_eq!(started["run"]["workspace"]["branch"], "refs/heads/main");
     let desktop = Core::open(&state).await?;
     assert!(!desktop.work_once(&stop).await?);
     assert_eq!(
@@ -54,37 +87,25 @@ async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> 
             .is_err()
     );
 
-    let submit = || Operation::RunSubmit {
+    let submit = |id: &str| Operation::RunSubmit {
         run_id: id.into(),
         summary: "已交付外部变更".into(),
     };
-    std::fs::write(worktree.join("external.txt"), "external delivery\n")?;
-    assert!(core.dispatch(submit(), &stop).await.is_err());
-    for args in [
-        vec!["add", "external.txt"],
-        vec![
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@localhost",
-            "commit",
-            "-m",
-            "External delivery",
-        ],
-    ] {
-        let result = std::process::Command::new("git")
-            .current_dir(worktree)
-            .args(args)
-            .output()?;
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-    }
-    let submitted = core.dispatch(submit(), &stop).await?;
+    std::fs::write(root.join("external.txt"), "external delivery\n")?;
+    git(&["switch", "-c", "other"])?;
+    assert!(core.dispatch(submit(id), &stop).await.is_err());
+    git(&["switch", "main"])?;
+    git(&["add", "external.txt"])?;
+    assert!(core.dispatch(submit(id), &stop).await.is_err());
+    git(&["restore", "--staged", "--", "external.txt"])?;
+    let submitted = core.dispatch(submit(id), &stop).await?;
     assert_eq!(submitted["phase"], "queued");
-    assert_eq!(core.dispatch(submit(), &stop).await?, submitted);
+    assert_eq!(core.dispatch(submit(id), &stop).await?, submitted);
+    assert!(
+        core.dispatch(start(task.revision, "pending-verification"), &stop)
+            .await
+            .is_err()
+    );
     assert!(desktop.work_once(&stop).await?);
     let detail = desktop.run_detail(id).await?;
     assert_eq!(detail.run.phase, Phase::AwaitingReview);
@@ -93,11 +114,16 @@ async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> 
         submitted["candidate"].as_str()
     );
     assert!(detail.diff.contains("+external delivery"));
-    assert!(
-        !std::path::Path::new(&project.root)
-            .join("external.txt")
-            .exists()
+    assert!(!detail.diff.contains("already-staged.txt"));
+    assert!(!detail.diff.contains("already-here.txt"));
+    assert_eq!(detail.run.checks[0].summary.trim(), "main");
+    assert_eq!(
+        std::fs::read_to_string(root.join("external.txt"))?,
+        "external delivery\n"
     );
+    assert_eq!(git(&["rev-parse", "HEAD"])?, baseline);
+    assert_eq!(git(&["ls-files", "--stage"])?, index);
+    assert_eq!(git(&["worktree", "list", "--porcelain"])?, worktrees);
     assert!(detail.review.is_none());
 
     let next = core.dispatch(start(task.revision, "second"), &stop).await?;
@@ -115,6 +141,21 @@ async fn external_agent_reports_progress_and_submits_the_commit_for_review() -> 
     assert_eq!(
         desktop.run_detail(failed_id).await?.run.summary,
         "缺少本地依赖"
+    );
+    let rerun = core.dispatch(start(task.revision, "rerun"), &stop).await?;
+    let id = rerun["run"]["id"].as_str().unwrap();
+    std::fs::write(root.join("external.txt"), "candidate version\n")?;
+    core.dispatch(submit(id), &stop).await?;
+    std::fs::write(root.join("external.txt"), "later edit\n")?;
+    assert!(desktop.work_once(&stop).await?);
+    let detail = desktop.run_detail(id).await?;
+    assert_eq!(detail.run.phase, Phase::Failed);
+    assert!(detail.run.summary.contains("工作区已偏离交付时的快照"));
+    assert!(detail.diff.contains("+candidate version"));
+    assert!(detail.run.checks.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("external.txt"))?,
+        "later edit\n"
     );
     Ok(())
 }

@@ -93,23 +93,32 @@ fn path_under(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 async fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+    let output = git_command(dir, args).output().await?;
+    let stdout = git_stdout(args, output)?;
+    Ok(String::from_utf8_lossy(&stdout)
+        .trim_end_matches(['\n', '\r'])
+        .into())
+}
+
+fn git_command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .kill_on_drop(true)
-        .output()
-        .await?;
+        .kill_on_drop(true);
+    command
+}
+
+fn git_stdout(args: &[&str], output: std::process::Output) -> Result<Vec<u8>> {
     ensure!(
         output.status.success(),
         "git {} 失败：{}",
         args.first().unwrap_or(&""),
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end_matches(['\n', '\r'])
-        .into())
+    Ok(output.stdout)
 }
 
 fn lock(directory: &Path, name: &str) -> Result<Option<fs::File>> {
@@ -700,7 +709,7 @@ impl Core {
                         Acceptance {
                             id: "AC-001".into(),
                             method: Method::Automated,
-                            expected: "候选提交包含交付文件。".into(),
+                            expected: "候选快照包含交付文件。".into(),
                             command: vec![],
                             feature_id: None,
                             required_evidence: vec!["test_report".into()],

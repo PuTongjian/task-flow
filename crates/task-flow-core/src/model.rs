@@ -211,6 +211,13 @@ pub struct AgentVerification {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunWorkspace {
+    pub branch: String,
+    pub baseline_tree: String,
+    pub index_sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     pub project_id: String,
@@ -220,6 +227,8 @@ pub struct Run {
     #[serde(default)]
     pub repo_path: Option<String>,
     pub candidate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<RunWorkspace>,
     pub skill: Option<Skill>,
     pub session: Option<String>,
     pub phase: Phase,
@@ -231,6 +240,16 @@ pub struct Run {
     #[serde(default)]
     pub verification: Option<AgentVerification>,
     pub input: RunInput,
+}
+
+impl Run {
+    pub(crate) fn candidate_ref(&self) -> String {
+        format!("refs/task-flow/runs/{}", self.id)
+    }
+
+    pub(crate) fn baseline_tree_ref(&self) -> String {
+        format!("refs/task-flow/baselines/{}", self.id)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

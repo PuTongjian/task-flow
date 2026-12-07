@@ -330,6 +330,7 @@ fn parse(path: &str, text: &str) -> std::result::Result<Managed, Diagnostic> {
         "run" => &[
             "task",
             "baseline",
+            "workspace",
             "repo_path",
             "candidate",
             "skill",
@@ -978,8 +979,8 @@ impl Core {
             let refs: Vec<_> = workspace
                 .runs
                 .iter()
-                .filter(|run| run.candidate.is_some())
-                .map(|run| format!("refs/task-flow/runs/{}", run.id))
+                .filter(|run| run.candidate.is_some() && run.workspace.is_none())
+                .map(Run::candidate_ref)
                 .collect();
             if !refs.is_empty() {
                 let temp = tempfile::tempdir()?;
@@ -988,6 +989,30 @@ impl Core {
                 args.extend(refs.iter().map(String::as_str));
                 git(&root, &args).await?;
                 entries.insert("candidates.bundle".into(), fs::read(bundle)?);
+            }
+            let mut trees = tempfile::tempfile()?;
+            let mut has_trees = false;
+            for run in &workspace.runs {
+                if run.candidate.is_some() && run.workspace.is_some() {
+                    let root = Self::run_root(&project, run)?;
+                    Self::validate_candidate_refs(&root, run).await?;
+                    writeln!(
+                        trees,
+                        "{}\n{}",
+                        run.candidate_ref(),
+                        run.baseline_tree_ref()
+                    )?;
+                    has_trees = true;
+                }
+            }
+            if has_trees {
+                std::io::Seek::rewind(&mut trees)?;
+                let args = ["pack-objects", "--stdout", "--revs"];
+                let output = git_command(&root, &args).stdin(trees).output().await?;
+                entries.insert(
+                    "workspace-snapshots.pack".into(),
+                    git_stdout(&args, output)?,
+                );
             }
         }
         let parent = path
@@ -1056,6 +1081,14 @@ impl Core {
         } else {
             None
         };
+        let packed = contents.get("workspace-snapshots.pack");
+        if let Some(bytes) = packed {
+            let mut file = tempfile::tempfile()?;
+            file.write_all(bytes)?;
+            std::io::Seek::rewind(&mut file)?;
+            let args = ["index-pack", "--stdin", "--strict"];
+            git_stdout(&args, git_command(&repo, &args).stdin(file).output().await?)?;
+        }
         let source_project = parsed
             .iter()
             .find_map(|entry| match entry {
@@ -1136,10 +1169,24 @@ impl Core {
             if let Some(candidate) = &run.candidate {
                 ensure!(
                     git_oid(candidate) && git_oid(&run.baseline),
-                    "归档 Git 提交标识无效"
+                    "归档 Git 对象标识无效"
                 );
-                if let Some(file) = &bundled {
-                    let reference = format!("refs/task-flow/runs/{}", run.id);
+                if let Some(workspace) = &run.workspace {
+                    ensure!(git_oid(&workspace.baseline_tree), "归档工作区基线标识无效");
+                    if packed.is_some() {
+                        for (reference, object) in [
+                            (run.baseline_tree_ref(), workspace.baseline_tree.as_str()),
+                            (run.candidate_ref(), candidate),
+                        ] {
+                            ensure!(
+                                git(&repo, &["cat-file", "-t", object]).await? == "tree",
+                                "归档工作区快照无效"
+                            );
+                            git(&repo, &["update-ref", &reference, object]).await?;
+                        }
+                    }
+                } else if let Some(file) = &bundled {
+                    let reference = run.candidate_ref();
                     let bundle = file.path().to_str().context("候选归档路径无效")?;
                     let advertised =
                         git(&repo, &["bundle", "list-heads", bundle, &reference]).await?;

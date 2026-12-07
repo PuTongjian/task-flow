@@ -43,8 +43,8 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
         `1. 读取当前任务，确认返回的 id 和 revision，并以返回的目标、范围、验收项和需求来源为准。\n${command("task", "get", "--project", task.project_id, task.id)}`,
         ...(parent ? [`这是父任务。先列出项目任务，沿 parent_id 找到该任务下的叶子任务。每次处理一个叶子任务，先用 task get 读取它，并为每个叶子任务使用独立的请求 ID。\n${command("task", "list", "--project", task.project_id)}`] : []),
         `2. 用读取到的 revision 开始运行。重试同一次开始操作时沿用同一个请求 ID。\n${command("run", "start", "--project", task.project_id, target, "--revision", "<任务 revision>", "--request-id", parent ? "<本叶子任务请求 ID>" : crypto.randomUUID(), ...(skill ? ["--skill", skill] : []))}`,
-        `3. 记下返回的 run.id。run.phase 为 executing 时，在返回的 worktree 中阅读仓库说明并实施 run.task 快照。若返回 skill_file，先读取该 Skill。对每份需求来源，用下面的命令读取。来源指定章节时附上 --heading 和章节名，并确认 source.sha256 与快照一致。其他阶段直接跳到第 5 步。\n${command("project", "document-read", task.project_id, "<来源 path>")}`,
-        `4. 在该 worktree 用 git add 和 git commit 本地提交本任务的文件，再用 CLI 提交候选。交付以本地候选提交为终点。Task Flow 从这个提交运行验收检查，桌面应用或托盘需保持运行以领取检查。若实施无法完成，用 run fail 记录原因。\n${command("run", "submit", "<Run ID>", "--summary", "<交付摘要>")}\n${command("run", "fail", "<Run ID>", "--summary", "<失败原因>")}`,
+        `3. 记下返回的 run.id。run.phase 为 executing 时，在返回的 working_directory 中阅读仓库说明，直接在当前分支实施 run.task 快照，保留已有改动。若返回 skill_file，先读取该 Skill。对每份需求来源，用下面的命令读取。来源指定章节时附上 --heading 和章节名，并确认 source.sha256 与快照一致。其他阶段直接跳到第 5 步。\n${command("project", "document-read", task.project_id, "<来源 path>")}`,
+        `4. 将本任务改动保留在当前分支的工作区。不要切换分支、创建 worktree、暂存、提交或推送。完成后运行 run submit 记录交付快照，桌面应用或托盘需保持运行以领取验收检查。若实施无法完成，用 run fail 记录原因。\n${command("run", "submit", "<Run ID>", "--summary", "<交付摘要>")}\n${command("run", "fail", "<Run ID>", "--summary", "<失败原因>")}`,
         `5. 用 CLI 查询同一个 Run，查看 phase、candidate、checks 和 evidence_errors。已提交的候选在 queued 或 verifying 时继续查询，直到有验证结果，或确认桌面 Worker 未运行。向用户报告 Run ID、实际结果和仍需确认的事项。awaiting_review 表示可在 Task Flow 桌面端进行人工审核。\n${command("run", "get", "<Run ID>")}`,
       ].join("\n\n"));
       onNotice("执行提示词已复制，可粘贴给 Agent。");
