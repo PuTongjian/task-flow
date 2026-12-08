@@ -6,13 +6,13 @@ import {
 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { call, type List, type Run, type Skill, type Task, type Workspace } from "../ipc";
-import { accepted, Empty, ErrorState, Field, PageHeading, short, Status, time } from "./shared";
+import { accepted, Empty, ErrorState, Field, short, Status, time } from "./shared";
 
 const taskSections = ["目标", "范围", "验收说明"];
 
-export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun, onNotice }: {
+export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotice }: {
   workspace: Workspace; selected: string; onSelect: (id: string) => void; edit: (task: Task | List) => void;
-  add: (list?: string, parent?: string) => void; addList: () => void; onRun: (run: string) => void; onNotice: (message: string) => void;
+  add: (list: string, parent?: string) => void; onRun: (run: string) => void; onNotice: (message: string) => void;
 }) {
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
@@ -82,9 +82,6 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
 
   return <div className={"page " + (selectedTask ? "split-page" : "")}>
     <div className="page-main">
-      <PageHeading title="任务" icon={<ListChecks />}>
-        <Button onClick={addList}><FolderOpen />新建清单</Button><Button variant="primary" onClick={() => add()}><Plus />新建任务</Button>
-      </PageHeading>
       <div className="task-tools">
         <div className="segmented" aria-label="任务状态筛选">
           {[["all", "全部任务"], ["review", "待审核"], ["approved", "已验收"]].map(([value, label]) =>
@@ -92,7 +89,7 @@ export function Tasks({ workspace, selected, onSelect, edit, add, addList, onRun
         </div>
         <label className="search"><Search size={16} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>
-      {!tasks.length ? <Empty icon={<ListChecks />} title="清单中还没有任务"><p>新建任务并写下验收标准。</p><Button variant="primary" onClick={() => add()}><Plus />新建任务</Button></Empty> :
+      {!tasks.length ? <Empty icon={<ListChecks />} title="清单中还没有任务" /> :
       !tasks.some(matches) ? <Empty icon={<Search />} title="没有匹配的任务"><Button onClick={() => { setFilter("all"); setQuery(""); }}>清除筛选</Button></Empty> :
       <section className="task-table" aria-label="任务树">
         <div className="table-header"><span>任务</span><span>状态</span><span>最近运行</span></div>
