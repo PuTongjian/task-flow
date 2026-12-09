@@ -1,36 +1,48 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
-  ChevronDown, ChevronRight, Circle, Copy, FileText, FolderOpen, GitBranch, ListChecks,
-  Pencil, Play, Plus, Search, SquareStack, X,
+  BookOpenCheck, ChevronDown, ChevronRight, Circle, Copy, FileText, FolderOpen,
+  ListChecks, Pencil, Play, Plus, Search, Settings2, SquareStack, WandSparkles, X,
 } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { call, type List, type Run, type Skill, type Task, type Workspace } from "../ipc";
-import { accepted, Empty, ErrorState, Field, short, Status, time } from "./shared";
+import { call, type DraftPreview, type Rule, type Run, type Skill, type Task, type Workspace } from "../ipc";
+import { RunReview } from "./RunReview";
+import { accepted, Empty, ErrorState, Field, PageHeading, short, Status } from "./shared";
 
 const taskSections = ["目标", "范围", "验收说明"];
 
-export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotice }: {
-  workspace: Workspace; selected: string; onSelect: (id: string) => void; edit: (task: Task | List) => void;
-  add: (list: string, parent?: string) => void; onRun: (run: string) => void; onNotice: (message: string) => void;
+export function Tasks({ workspace, selected, onSelect, edit, add, editRule, openRepository, refresh, onNotice }: {
+  workspace: Workspace; selected: string; onSelect: (id: string) => void; edit: (task: Task) => void;
+  add: (parent?: string) => void; editRule: (rule?: Rule) => void; openRepository: () => void;
+  refresh: () => void; onNotice: (message: string) => void;
 }) {
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [copying, setCopying] = useState(false);
-  const lists = workspace.records.filter((item) => item.kind === "list").sort((a, b) => a.position - b.position);
-  const tasks = workspace.records.filter((item) => item.kind === "task").sort((a, b) => a.position - b.position || a.title.localeCompare(b.title));
+  const [splitting, setSplitting] = useState(false);
+  const [sourcePath, setSourcePath] = useState("");
+  const [heading, setHeading] = useState("");
+  const [splitError, setSplitError] = useState("");
+  const [pending, setPending] = useState(false);
+  const [selectedRun, setSelectedRun] = useState("");
+  const rules = workspace.records.filter((item): item is Rule => item.kind === "rule");
+  const rule = rules.find((item) => item.id === workspace.project.default_rule_id) ?? rules[0];
+  const list = workspace.records.find((item) => item.kind === "list");
+  const tasks = workspace.records.filter((item): item is Task => item.kind === "task")
+    .sort((a, b) => a.position - b.position || a.title.localeCompare(b.title));
   const review = (task: Task) => accepted(task, workspace);
   const latest = (task: Task) => workspace.runs.find((run) => run.task.id === task.id && run.task.revision === task.revision);
   const matches = (task: Task) => (task.title + " " + task.id).toLocaleLowerCase().includes(query.toLocaleLowerCase())
     && (filter === "all" || (filter === "review" && latest(task)?.phase === "awaiting_review" && !review(task)) || (filter === "approved" && review(task)));
   const isFiltering = Boolean(query) || filter !== "all";
+  const selectedTask = tasks.find((task) => task.id === selected);
+
   const toggle = (id: string) => setCollapsed((previous) => {
     const next = new Set(previous);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const selectedTask = tasks.find((task) => task.id === selected);
 
   async function copyPrompt(task: Task, skill: string) {
     setCopying(true);
@@ -45,11 +57,42 @@ export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotic
         `2. 用读取到的 revision 开始运行。重试同一次开始操作时沿用同一个请求 ID。\n${command("run", "start", "--project", task.project_id, target, "--revision", "<任务 revision>", "--request-id", parent ? "<本叶子任务请求 ID>" : crypto.randomUUID(), ...(skill ? ["--skill", skill] : []))}`,
         `3. 记下返回的 run.id。run.phase 为 executing 时，在返回的 working_directory 中阅读仓库说明，直接在当前分支实施 run.task 快照，保留已有改动。若返回 skill_file，先读取该 Skill。对每份需求来源，用下面的命令读取。来源指定章节时附上 --heading 和章节名，并确认 source.sha256 与快照一致。其他阶段直接跳到第 5 步。\n${command("project", "document-read", task.project_id, "<来源 path>")}`,
         `4. 将本任务改动保留在当前分支的工作区。不要切换分支、创建 worktree、暂存、提交或推送。完成后运行 run submit 记录交付快照，桌面应用或托盘需保持运行以领取验收检查。若实施无法完成，用 run fail 记录原因。\n${command("run", "submit", "<Run ID>", "--summary", "<交付摘要>")}\n${command("run", "fail", "<Run ID>", "--summary", "<失败原因>")}`,
-        `5. 用 CLI 查询同一个 Run，查看 phase、candidate、checks 和 evidence_errors。已提交的候选在 queued 或 verifying 时继续查询，直到有验证结果，或确认桌面 Worker 未运行。向用户报告 Run ID、实际结果和仍需确认的事项。awaiting_review 表示可在 Task Flow 桌面端进行人工审核。\n${command("run", "get", "<Run ID>")}`,
+        `5. 用 CLI 查询同一个 Run，查看 phase、candidate、checks 和 evidence_errors。已提交的候选在 queued 或 verifying 时继续查询，直到有验证结果，或确认桌面 Worker 未运行。向用户报告 Run ID、实际结果和仍需确认的事项。awaiting_review 表示等待人工验收。\n${command("run", "get", "<Run ID>")}`,
       ].join("\n\n"));
       onNotice("执行提示词已复制，可粘贴给 Agent。");
     } finally {
       setCopying(false);
+    }
+  }
+
+  async function generateTasks(event: FormEvent) {
+    event.preventDefault();
+    if (!rule || !list || pending) return;
+    setPending(true);
+    setSplitError("");
+    let draftId = "";
+    try {
+      const preview = await call<DraftPreview>("plan_generate", {
+        project_id: workspace.project.id,
+        rule_id: rule.id,
+        list_id: list.id,
+        source: { path: sourcePath.trim(), heading: heading.trim() || null },
+      });
+      draftId = preview.draft.id;
+      const created = await call<Task[]>("plan_apply", { draft_id: draftId });
+      setSplitting(false);
+      setSourcePath("");
+      setHeading("");
+      setFilter("all");
+      setQuery("");
+      setCollapsed(new Set());
+      onNotice(`已生成 ${created.length} 条任务。`);
+      refresh();
+    } catch (reason) {
+      if (draftId) await call("plan_delete", { draft_id: draftId }).catch(() => undefined);
+      setSplitError(String(reason));
+    } finally {
+      setPending(false);
     }
   }
 
@@ -59,7 +102,7 @@ export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotic
     if (!matches(task) && rows.length === 0) return null;
     const isClosed = collapsed.has(task.id);
     const run = latest(task);
-    const decision = review(task) ?? workspace.reviews.find((review) => review.run_id === run?.id);
+    const decision = review(task) ?? workspace.reviews.find((item) => item.run_id === run?.id);
     const leaves = (nodes: Task[]): Task[] => nodes.flatMap((node) => {
       const descendants = tasks.filter((row) => row.parent_id === node.id);
       return descendants.length ? leaves(descendants) : [node];
@@ -74,7 +117,6 @@ export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotic
           {children.length ? <SquareStack /> : <Circle />}<span>{task.title}</span>
         </button>
         <div className="task-state">{children.length ? <span className="subprogress">{descendants.filter((child) => review(child)).length} / {descendants.length} 已验收</span> : <Status run={run} review={decision} />}</div>
-        <div className="task-run">{run ? <button className="text-button mono" onClick={() => onRun(run.id)} title={run.id}>{short(run.id)}</button> : <span className="muted">无</span>}</div>
       </div>
       {(!isClosed || isFiltering) && rows}
     </div>;
@@ -82,6 +124,22 @@ export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotic
 
   return <div className={"page " + (selectedTask ? "split-page" : "")}>
     <div className="page-main">
+      <PageHeading title="任务" icon={<ListChecks />}>
+        <Button variant="ghost" disabled={pending} title={workspace.project.root} onClick={openRepository}><FolderOpen />打开仓库</Button>
+        <Button disabled={pending} onClick={() => editRule(rule)}>{rule ? <><Settings2 />拆分规则</> : <><BookOpenCheck />设置拆分规则</>}</Button>
+        <Button disabled={pending || !rule || !list} aria-expanded={splitting} onClick={() => { setSplitError(""); setSplitting((value) => !value); }}><WandSparkles />按规则拆分</Button>
+        <Button variant="primary" onClick={() => add()} disabled={pending || !list}><Plus />新增任务</Button>
+      </PageHeading>
+      {splitting && <section className="split-form-panel">
+        <div className="section-heading"><h2><WandSparkles />按规则生成任务</h2><Button variant="ghost" className="icon-only" aria-label="关闭" disabled={pending} onClick={() => setSplitting(false)}><X /></Button></div>
+        {splitError && <ErrorState message={splitError} />}
+        <form className="split-form" onSubmit={(event) => void generateTasks(event)}>
+          <Field label="需求文档"><input required list="planning-documents" disabled={pending} placeholder="docs/requirements.md" value={sourcePath} onChange={(event) => setSourcePath(event.target.value)} /></Field>
+          <datalist id="planning-documents">{Array.from(new Set(workspace.project.documents.map((document) => document.path))).map((path) => <option key={path} value={path} />)}</datalist>
+          <Field label="章节（可选）"><input disabled={pending} value={heading} onChange={(event) => setHeading(event.target.value)} /></Field>
+          <Button type="submit" variant="primary" disabled={pending || !rule || !list || !sourcePath.trim()}><WandSparkles />{pending ? "正在生成任务…" : "生成任务"}</Button>
+        </form>
+      </section>}
       <div className="task-tools">
         <div className="segmented" aria-label="任务状态筛选">
           {[["all", "全部任务"], ["review", "待审核"], ["approved", "已验收"]].map(([value, label]) =>
@@ -89,33 +147,24 @@ export function Tasks({ workspace, selected, onSelect, edit, add, onRun, onNotic
         </div>
         <label className="search"><Search size={16} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>
-      {!tasks.length ? <Empty icon={<ListChecks />} title="清单中还没有任务" /> :
-      !tasks.some(matches) ? <Empty icon={<Search />} title="没有匹配的任务"><Button onClick={() => { setFilter("all"); setQuery(""); }}>清除筛选</Button></Empty> :
-      <section className="task-table" aria-label="任务树">
-        <div className="table-header"><span>任务</span><span>状态</span><span>最近运行</span></div>
-        {lists.map((list) => {
-          const rows = tasks.filter((task) => task.list_id === list.id && !task.parent_id).map((task) => renderNode(task, 0)).filter(Boolean);
-          if (isFiltering && !rows.length) return null;
-          const isClosed = collapsed.has(list.id);
-          return <div key={list.id}>
-            <div className="list-row">
-              <button className="list-button" onClick={() => toggle(list.id)} aria-expanded={!isClosed}>{isClosed ? <ChevronRight /> : <ChevronDown />}<FolderOpen />{list.title}</button>
-              <div className="actions"><Button variant="ghost" className="icon-only" aria-label={"编辑清单 " + list.title} onClick={() => edit(list)}><Pencil /></Button>
-                <Button variant="ghost" className="icon-only" aria-label={"向清单添加任务 " + list.title} onClick={() => add(list.id)}><Plus /></Button></div>
-            </div>
-            {(!isClosed || isFiltering) && (rows.length ? rows : <div className="list-empty">此清单没有任务</div>)}
-          </div>;
-        })}
-      </section>}
+      {!tasks.length ? <Empty icon={<ListChecks />} title="还没有任务" /> :
+        !tasks.some(matches) ? <Empty icon={<Search />} title="没有匹配的任务"><Button onClick={() => { setFilter("all"); setQuery(""); }}>清除筛选</Button></Empty> :
+          <section className="task-table" aria-label="任务树">
+            <div className="table-header"><span>任务</span><span>状态</span></div>
+            {tasks.filter((task) => !task.parent_id).map((task) => renderNode(task, 0))}
+          </section>}
     </div>
     {selectedTask && <TaskInspector key={selectedTask.id} task={selectedTask} workspace={workspace} close={() => onSelect("")}
-      edit={() => edit(selectedTask)} add={() => add(selectedTask.list_id, selectedTask.id)} onRun={onRun}
+      edit={() => edit(selectedTask)} add={() => add(selectedTask.id)} onRun={setSelectedRun} refresh={refresh}
       copying={copying} onCopy={(skill) => copyPrompt(selectedTask, skill)} />}
+    {selectedRun && <RunReview key={selectedRun} id={selectedRun} workspace={workspace} back={() => setSelectedRun("")}
+      onRun={setSelectedRun} refresh={refresh} />}
   </div>;
 }
 
-function TaskInspector({ task, workspace, close, edit, add, onRun, copying, onCopy }: {
-  task: Task; workspace: Workspace; close: () => void; edit: () => void; add: () => void; onRun: (id: string) => void;
+function TaskInspector({ task, workspace, close, edit, add, onRun, refresh, copying, onCopy }: {
+  task: Task; workspace: Workspace; close: () => void; edit: () => void; add: () => void;
+  onRun: (id: string) => void; refresh: () => void;
   copying: boolean; onCopy: (skill: string) => Promise<void>;
 }) {
   const [skill, setSkill] = useState(workspace.project.preferred_skill || "");
@@ -125,9 +174,8 @@ function TaskInspector({ task, workspace, close, edit, add, onRun, copying, onCo
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const children = workspace.records.filter((row) => row.kind === "task" && row.parent_id === task.id);
-  const list = workspace.records.find((row) => row.kind === "list" && row.id === task.list_id);
-  const runs = workspace.runs.filter((run) => run.task.id === task.id);
   const approved = accepted(task, workspace);
+  const currentRun = workspace.runs.find((run) => run.task.id === task.id && run.task.revision === task.revision);
   const canDemo = workspace.project.root.endsWith("/demo-repository");
 
   async function loadSkills() {
@@ -144,6 +192,7 @@ function TaskInspector({ task, workspace, close, edit, add, onRun, copying, onCo
     try {
       const run = await call<Run>("run_enqueue", { project_id: task.project_id, task_id: task.id, fixture, skill_path: fixture ? null : skill || null, request_id: crypto.randomUUID() });
       onRun(run.id);
+      refresh();
     } catch (reason) { setError(String(reason)); }
     finally { setPending(false); }
   }
@@ -152,8 +201,9 @@ function TaskInspector({ task, workspace, close, edit, add, onRun, copying, onCo
     <header className="inspector-heading"><h2>任务详情</h2><Button variant="ghost" className="icon-only" aria-label="关闭任务详情" onClick={close}><X /></Button></header>
     <div className="inspector-body">
       {error && <ErrorState message={error} />}
-      <div className="inspector-title"><div className="detail-kind"><ListChecks size={17} />{list?.title}</div><h2>{task.title}</h2>
-        <div className="detail-meta"><code title={task.id}>{short(task.id)}</code><span>版本 {task.revision}</span><Status run={runs.find((run) => run.task.revision === task.revision)} review={approved} /></div></div>
+      <div className="inspector-title"><div className="detail-kind"><ListChecks size={17} />{task.parent_id ? "子任务" : "任务"}</div><h2>{task.title}</h2>
+        <div className="detail-meta"><code title={task.id}>{short(task.id)}</code><span>版本 {task.revision}</span><Status run={currentRun} review={approved} />
+          {currentRun && <button className="text-button" onClick={() => onRun(currentRun.id)}>查看验收</button>}</div></div>
       <div className="actions"><Button onClick={edit}><Pencil />编辑任务</Button><Button variant="ghost" onClick={add}><Plus />添加子任务</Button>
         <Button disabled={copying} onClick={async () => {
           setError("");
@@ -181,7 +231,6 @@ function TaskInspector({ task, workspace, close, edit, add, onRun, copying, onCo
         <div className="actions"><Button variant="primary" disabled={pending || !task.acceptance.length} onClick={() => execute(false)}><Play />执行任务</Button>
           {canDemo && <Button disabled={pending} onClick={() => execute(true)}>演示运行</Button>}</div>
       </section>}
-      {!!runs.length && <section className="detail-section"><h3>运行历史</h3>{runs.map((run) => <button className="record-row" key={run.id} onClick={() => onRun(run.id)}><GitBranch size={16} /><code>{short(run.id)}</code><time>{time(run.created_at)}</time><Status run={run} review={workspace.reviews.find((review) => review.run_id === run.id)} /></button>)}</section>}
     </div>
   </aside>;
 }

@@ -1,20 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { Plus, Trash2, X } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { call, type Acceptance, type FlowRecord, type Project, type Source, type Workspace } from "../ipc";
+import { call, type Acceptance, type FlowRecord, type Source, type Workspace } from "../ipc";
 import { ErrorState, Field, short } from "./shared";
 
-type Editable = Exclude<FlowRecord, Project>;
+type Editable = Extract<FlowRecord, { kind: "task" | "rule" }>;
 
 export const fresh = {
-  list: { kind: "list", position: 0 },
   task: { kind: "task", list_id: "", parent_id: null, position: 0, sources: [], acceptance: [] },
   rule: { kind: "rule", granularity: "", require_verification: true, require_source: true },
-  feature: { kind: "feature", entrance: "", check: [] },
 } as const;
 
-const labels = { list: ["清单说明"], task: ["目标", "范围", "验收说明"], rule: ["拆分指令", "输出约束"], feature: ["使用入口", "操作步骤", "预期行为"] };
-const kindLabels = { list: "清单", task: "任务", rule: "拆分规则", feature: "功能" };
+const labels: Record<Editable["kind"], string[]> = { task: ["目标", "范围", "验收说明"], rule: ["拆分指令", "输出约束"] };
+const kindLabels = { task: "任务", rule: "拆分规则" };
 const blankItem = (id: string): Acceptance => ({ id, expected: "", method: "manual", command: [], required_evidence: [] });
 
 export function newRecord<K extends keyof typeof fresh>(workspace: Workspace, kind: K): Extract<Editable, { kind: K }> {
@@ -30,13 +28,10 @@ export function EditRecord({ initial, workspace, onClose, onSaved }: {
 }) {
   const [record, setRecord] = useState(initial);
   const [commands, setCommands] = useState(Object.fromEntries(initial.kind === "task" ? initial.acceptance.map((item, i) => [i, item.command.join("\n")]) : []));
-  const [featureCheck, setFeatureCheck] = useState(initial.kind === "feature" ? initial.check.join("\n") : "");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const lists = workspace.records.filter((row) => row.kind === "list");
-  const features = workspace.records.filter((row) => row.kind === "feature");
   const otherTasks = workspace.records.filter((row) => row.kind === "task").filter((row) => row.id !== record.id);
-  const selectedList = record.kind === "task" ? record.list_id : "";
+  const features = workspace.records.filter((row) => row.kind === "feature");
   const args = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
   async function submit(event: FormEvent) {
@@ -45,7 +40,6 @@ export function EditRecord({ initial, workspace, onClose, onSaved }: {
     setError("");
     try {
       let data = record;
-      if (data.kind === "feature") data = { ...data, check: args(featureCheck) };
       if (data.kind === "task") data = {
         ...data,
         acceptance: data.acceptance.map((item, index) => ({ ...item, command: args(commands[index] || "") })),
@@ -71,29 +65,19 @@ export function EditRecord({ initial, workspace, onClose, onSaved }: {
       {error && <ErrorState message={error} />}
       <Field label="标题"><input required value={record.title} onChange={(event) => setRecord({ ...record, title: event.target.value })} /></Field>
       {record.kind === "task" && <>
-        <div className="form-grid">
-          <Field label="清单"><select value={record.list_id} required onChange={(event) => setRecord({ ...record, list_id: event.target.value, parent_id: null })}>
-            <option value="">选择清单</option>{lists.map((list) => <option key={list.id} value={list.id}>{list.title}</option>)}
-          </select></Field>
-          <Field label="父任务"><select value={record.parent_id ?? ""} onChange={(event) => setRecord({ ...record, parent_id: event.target.value || null })}>
-            <option value="">顶层任务</option>{otherTasks.filter((task) => task.list_id === selectedList).map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-          </select></Field>
-        </div>
+        <Field label="父任务"><select value={record.parent_id ?? ""} onChange={(event) => setRecord({ ...record, parent_id: event.target.value || null })}>
+          <option value="">顶层任务</option>{otherTasks.filter((task) => task.list_id === record.list_id).map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
+        </select></Field>
       </>}
       {labels[record.kind].map((label, index) => <Field key={label} label={label}><textarea rows={3} value={record.sections[index] || ""} onChange={(event) => {
         const sections = labels[record.kind].map((_, i) => index === i ? event.target.value : record.sections[i] || "");
         setRecord({ ...record, sections });
       }} /></Field>)}
-      {record.kind === "list" && <Field label="排序位置"><input type="number" value={record.position} onChange={(event) => setRecord({ ...record, position: Number(event.target.value) })} /></Field>}
       {record.kind === "rule" && <>
         <Field label="任务粒度"><input required value={record.granularity} onChange={(event) => setRecord({ ...record, granularity: event.target.value })} /></Field>
         <Field label="规划 Skill 路径"><input value={record.planning_skill ?? ""} placeholder="/…/SKILL.md" onChange={(event) => setRecord({ ...record, planning_skill: event.target.value || null })} /></Field>
         <label className="checkbox"><input type="checkbox" checked={record.require_source} onChange={(event) => setRecord({ ...record, require_source: event.target.checked })} />要求需求来源</label>
         <label className="checkbox"><input type="checkbox" checked={record.require_verification} onChange={(event) => setRecord({ ...record, require_verification: event.target.checked })} />要求叶子任务声明验证方式</label>
-      </>}
-      {record.kind === "feature" && <>
-        <Field label="验证入口类型"><input required value={record.entrance} onChange={(event) => setRecord({ ...record, entrance: event.target.value })} /></Field>
-        <Field label="可复用检查，每行一个命令参数"><textarea value={featureCheck} onChange={(event) => setFeatureCheck(event.target.value)} /></Field>
       </>}
       {record.kind === "task" && <>
         <div className="section-heading"><h3>需求来源</h3><Button variant="ghost" onClick={() => setRecord({ ...record, sources: [...record.sources, { path: "" }] })}><Plus />添加</Button></div>
@@ -120,9 +104,9 @@ export function EditRecord({ initial, workspace, onClose, onSaved }: {
           <Field label="预期行为"><textarea rows={2} value={item.expected} required onChange={(event) => setAcceptance(i, { expected: event.target.value })} /></Field>
           {item.method === "automated" && <>
             <Field label="检查命令，每行一个参数"><textarea rows={3} value={commands[i] || ""} placeholder={"pnpm\n test"} onChange={(event) => setCommands({ ...commands, [i]: event.target.value })} /></Field>
-            <Field label="功能地图检查"><select value={item.feature_id || ""} onChange={(event) => setAcceptance(i, { feature_id: event.target.value || null })}>
+            {features.length > 0 && <Field label="复用检查"><select value={item.feature_id || ""} onChange={(event) => setAcceptance(i, { feature_id: event.target.value || null })}>
               <option value="">使用上方检查命令</option>{features.map((feature) => <option key={feature.id} value={feature.id}>{feature.title} ({short(feature.id)})</option>)}
-            </select></Field>
+            </select></Field>}
             <div className="actions">{["test_report", "screenshot", "video"].map((kind) => <label key={kind} className="checkbox">
               <input type="checkbox" checked={item.required_evidence.includes(kind)} onChange={(event) => setAcceptance(i, { required_evidence: event.target.checked ? [...item.required_evidence, kind] : item.required_evidence.filter((value) => value !== kind) })} />
               {{ test_report: "报告", screenshot: "截图", video: "录像" }[kind]}
